@@ -253,10 +253,18 @@ final class Prompter {
 
     // MARK: Listen
 
+    /// Words Listen shows ahead of what it has recognised, as you've already said them by the time
+    /// they come back. It stops at the end of a sentence, where you're likely to pause.
+    private static let lead = 2
+
     private func setCursor(_ c: Int, scroll: Bool = true) {
         cursor = c
-        canvas.setRead(listening ? c : 0)
-        if scroll && c > 0 { canvas.target = canvas.offset(forWord: c - 1) }
+        var shown = c
+        if scroll, let words = built?.words, c > 0 {
+            while shown < min(c + Self.lead, words.count) && !words[shown - 1].endsSentence { shown += 1 }
+        }
+        canvas.setRead(listening ? shown : 0)
+        if scroll && shown > 0 { canvas.target = canvas.offset(forWord: shown - 1) }
     }
 
     private func heardWords(_ all: [String]) {
