@@ -67,6 +67,9 @@
   body.camBack #cam { transform: none; }              /* only the front camera is shown as a mirror */
   body.camHidden #cam { display: none; }              /* camera still running (and recording), just not shown */
   body.camHidden #stage { background: none; }
+  /* In the iOS app the camera picture is drawn by the app behind the page, so the page is see-through */
+  html.nativeCam, html.nativeCam body { background: transparent; }
+  html.nativeCam #cam { display: none !important; }
   /* The text area starts below the Dynamic Island (or notch), so words never pass behind it */
   #scroller { position: absolute; left: 0; right: 0; bottom: 0; top: env(safe-area-inset-top); overflow-y: scroll; scrollbar-width: none;
     touch-action: pan-y; -webkit-overflow-scrolling: touch; }
@@ -987,11 +990,28 @@ function stopVoice() {
 }
 
 // ---------- Camera ----------
+// In the iOS app the camera runs natively (so recordings are stabilised) and shows behind the page.
+// It is wrapped to look like a browser stream, so the rest of the page works the same either way.
+const camNative = window.webkit?.messageHandlers?.camera;
+if (camNative) document.documentElement.classList.add('nativeCam');
+let nativeCams = [];
+async function openNativeCamera(id) {
+  let info;
+  try { info = await camNative.postMessage({ op: 'open', id }); }
+  catch (err) { throw { name: String(err?.message || err).replace(/^Error:\s*/, '') }; }
+  nativeCams = info.cameras || [];
+  document.body.classList.toggle('camBack', info.facing === 'environment');
+  camNative.postMessage({ op: 'show', on: S.camShow });
+  const track = { stop() { camNative.postMessage({ op: 'close' }); }, getSettings: () => ({ deviceId: info.id, facingMode: info.facing }) };
+  return { native: true, getTracks: () => [track], getVideoTracks: () => [track] };
+}
+const showStream = s => { if (!s?.native) video.srcObject = s; };
+
 async function setCamera(on) {
   if (on) {
     try {
       stream = await openCamera(S.camId);
-      video.srcObject = stream;
+      showStream(stream);
       document.body.classList.add('cam');
       listCameras();
     } catch (err) {
@@ -1008,6 +1028,7 @@ async function setCamera(on) {
 
 // "user" = front, "environment" = back, anything else is a particular camera's id (e.g. Ultra Wide).
 async function openCamera(id) {
+  if (camNative) return openNativeCamera(id);
   const video = id === 'user' || id === 'environment' ? { facingMode: id } : { deviceId: { exact: id } };
   let s;
   try { s = await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
@@ -1023,7 +1044,8 @@ async function openCamera(id) {
 // Fill the camera list. Names are only available once the camera has been allowed, so until then it's Front/Back.
 async function listCameras() {
   let cams = [];
-  try { cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.label); } catch {}
+  if (camNative) cams = nativeCams.map(c => ({ deviceId: c.id, label: c.label }));
+  else try { cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.label); } catch {}
   const sel = $('camPick');
   const opts = cams.length ? cams.map(d => [d.deviceId, d.label]) : [['user', 'Front'], ['environment', 'Back']];
   // Keep a front/back choice selected by showing the matching named camera
@@ -1046,7 +1068,7 @@ async function switchCamera(id) {
   S.camId = id; save();
   if (!stream) return toast('Camera chosen. Turn Camera on to use it');
   stream.getTracks().forEach(t => t.stop());
-  try { stream = await openCamera(id); video.srcObject = stream; listCameras(); }
+  try { stream = await openCamera(id); showStream(stream); listCameras(); }
   catch (err) { setCamera(false); $('camera').checked = false; toast('Camera unavailable (' + (err.name || 'error') + ')'); }
 }
 
@@ -1060,6 +1082,7 @@ let recorder = null, recAudio = null, recSecs = 0, recTick = null, recParts = []
 
 async function startRecording() {
   if (!stream) { $('camera').checked = true; await setCamera(true); if (!stream) return; }
+  if (stream.native) return startNativeRecording();
   if (!window.MediaRecorder) return toast('Recording isn’t supported here');
   if (!recNative) {   // browsers: the page records the sound too
     try { recAudio = await navigator.mediaDevices.getUserMedia({ audio: true }); }
@@ -1129,6 +1152,21 @@ function finishRecording(ext, mime) {
   recParts = [];
   toast('Video downloaded');
 }
+// The app records the picture itself; this stands in for MediaRecorder so Pause, Resume and Stop work the same.
+function startNativeRecording() {
+  recorder = {
+    state: 'recording', mimeType: 'video/mp4',
+    pause() { this.state = 'paused'; }, resume() { this.state = 'recording'; },
+    stop() { this.state = 'inactive'; this.onstop?.(); }
+  };
+  recorder.onstop = () => finishRecording('mp4', 'video/mp4');
+  recNative.postMessage({ op: 'start', ext: 'mp4', audio: true, native: true });
+  haptic('medium');
+  if (!playing && counting === null) play();
+  recSecs = 0;
+  recTick = setInterval(() => { if (recorder?.state === 'recording') { recSecs++; showRec(); } }, 1000);
+  showRec();
+}
 function showRec() {
   const st = recorder?.state, on = st === 'recording' || st === 'paused';
   // The symbols are hidden from VoiceOver, which reads just the word
@@ -1177,7 +1215,7 @@ $('eye').onchange = e => {
 };
 $('smart').onchange = e => { S.smart = e.target.checked; save(); rerender(); toast(S.smart ? summary() || 'Nothing to sort in this script' : 'Showing the script as written'); };
 $('showDirs').onchange = e => { S.showDirs = e.target.checked; save(); applySettings(); rerender(); };
-$('camShow').onchange = e => { S.camShow = e.target.checked; save(); applySettings(); toast(S.camShow ? 'Camera shown' : recorder ? 'Camera hidden. Still recording' : 'Camera hidden'); };
+$('camShow').onchange = e => { S.camShow = e.target.checked; save(); applySettings(); if (stream?.native) camNative.postMessage({ op: 'show', on: S.camShow }); toast(S.camShow ? 'Camera shown' : recorder ? 'Camera hidden. Still recording' : 'Camera hidden'); };
 $('jump').onchange = e => { if (e.target.value !== '') jumpToSection(+e.target.value); e.target.value = ''; e.target.blur(); };
 $('settings').onclick = () => setSheet(sheet === 'full' ? 'compact' : 'full');
 $('openLabel').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('openLabel').click(); } });

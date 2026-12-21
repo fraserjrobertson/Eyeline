@@ -23,6 +23,7 @@ final class RecordingSaver: NSObject, WKScriptMessageHandler {
     private var converter: AVAudioConverter?
     private var framesWritten: AVAudioFramePosition = 0
     private var soundExpected = false
+    private var nativeCamera = false   // the picture comes from the app's own camera, not the page
 
     /// Every recording's sound is stored in this one format. The microphone's own format can change
     /// part-way through (for example when the camera or recorder starts while Listen already has the
@@ -36,12 +37,18 @@ final class RecordingSaver: NSObject, WKScriptMessageHandler {
         case "start":
             finishAudio()
             try? handle?.close()
-            let ext = (body["ext"] as? String) == "webm" ? "webm" : "mp4"
+            nativeCamera = body["native"] as? Bool == true
+            let ext = (body["ext"] as? String) == "webm" && !nativeCamera ? "webm" : "mp4"
             let base = "Teleprompter \(Self.stamp())"
             let video = Self.workFolder.appendingPathComponent("\(base) picture.\(ext)")
-            FileManager.default.createFile(atPath: video.path, contents: nil)
             videoURL = video
-            handle = try? FileHandle(forWritingTo: video)
+            if nativeCamera {
+                handle = nil
+                CameraController.shared.startWriting(to: video)
+            } else {
+                FileManager.default.createFile(atPath: video.path, contents: nil)
+                handle = try? FileHandle(forWritingTo: video)
+            }
             soundExpected = body["audio"] as? Bool == true
             Diag.newTake()
             if soundExpected { startAudio(base: base) }
@@ -51,8 +58,10 @@ final class RecordingSaver: NSObject, WKScriptMessageHandler {
             }
         case "pause":
             audioLock.lock(); audioPaused = true; audioLock.unlock()
+            if nativeCamera { CameraController.shared.setPaused(true) }
         case "resume":
             audioLock.lock(); audioPaused = false; audioLock.unlock()
+            if nativeCamera { CameraController.shared.setPaused(false) }
         case "end":
             try? handle?.close()
             handle = nil
@@ -62,7 +71,15 @@ final class RecordingSaver: NSObject, WKScriptMessageHandler {
             videoURL = nil
             if soundExpected && audio == nil { toast("This video has no sound: the microphone didn’t send any") }
             soundExpected = false
-            combine(video: video, audio: audio) { self.save($0) }
+            if nativeCamera {
+                nativeCamera = false
+                CameraController.shared.finishWriting { ok in
+                    guard ok else { return self.toast("Couldn’t save the video: the camera sent no picture") }
+                    self.combine(video: video, audio: audio) { self.save($0) }
+                }
+            } else {
+                combine(video: video, audio: audio) { self.save($0) }
+            }
         default:
             break
         }

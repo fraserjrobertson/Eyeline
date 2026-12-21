@@ -7,7 +7,7 @@ import WebKit
 struct PrompterView: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIView(context: Context) -> UIView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true                 // camera preview plays in the page
         config.mediaTypesRequiringUserActionForPlayback = []
@@ -27,11 +27,13 @@ struct PrompterView: UIViewRepresentable {
         content.add(ExternalDisplay.shared, name: "display")
         // Video recordings, saved to Photos.
         content.add(context.coordinator.recorder, name: "record")
+        // The camera, run natively so recordings are stabilised. Its picture sits behind the page.
+        content.addScriptMessageHandler(CameraController.shared, contentWorld: .page, name: "camera")
 
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false
-        web.backgroundColor = .black
-        web.scrollView.backgroundColor = .black
+        web.backgroundColor = .clear
+        web.scrollView.backgroundColor = .clear
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.bounces = false
         web.scrollView.isScrollEnabled = false                  // the script scrolls inside the page
@@ -44,10 +46,19 @@ struct PrompterView: UIViewRepresentable {
         if let url = Bundle.main.url(forResource: "teleprompter", withExtension: "html") {
             web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
         }
-        return web
+
+        // Camera picture at the back, the see-through page on top.
+        let container = UIView()
+        container.backgroundColor = .black
+        for view in [CameraController.shared.previewView, web] as [UIView] {
+            view.frame = container.bounds
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(view)
+        }
+        return container
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func updateUIView(_ uiView: UIView, context: Context) {}
 
     final class Coordinator: NSObject, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply,
                              UIDocumentPickerDelegate {
