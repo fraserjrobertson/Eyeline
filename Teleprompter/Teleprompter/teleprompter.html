@@ -1,0 +1,1384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#000000">
+<title>Teleprompter</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  :root { --guide: 16px; --ink: #fff; --lh: 1.4; --width: 100vw; --mx: 1; --my: 1; }
+  /* Controls follow the iOS text size setting (Dynamic Type), so their sizes are in rem.
+     The script itself has its own Size control. */
+  html { font-size: 16px; }
+  @supports (font: -apple-system-body) { html { font: -apple-system-body; } }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; overscroll-behavior: none; }
+
+  /* Setup screen */
+  #setup { max-width: 760px; margin: 0 auto; padding: max(24px, env(safe-area-inset-top)) 20px 24px;
+    display: flex; flex-direction: column; gap: 14px; height: 100%; }
+  #setup .head { display: flex; align-items: center; gap: 10px; }
+  #setup .head { flex-wrap: wrap; }
+  #setup h1 { margin: 0 auto 0 0; font-size: 1.35rem; font-weight: 600; }
+  #setup p { margin: 0; color: #aaa; font-size: .9rem; line-height: 1.5; }
+  #setup code { color: #ddd; background: #1d1d1d; padding: 1px 4px; border-radius: 4px; font-size: .85em; }
+  textarea { flex: 1; width: 100%; padding: 16px; font-size: 1rem; line-height: 1.5;
+    background: #111; color: #fff; border: 1px solid #333; border-radius: 8px; resize: none; }
+  button, .btn { font: inherit; font-size: 1rem; min-height: 44px; min-width: 44px; padding: .45em 1.1em;
+    border-radius: 10px; border: 0; background: #fff; color: #000; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: .4em; }
+  button.ghost, .btn.ghost { background: #2a2a2a; color: #fff; }
+  button:active, .btn:active { filter: brightness(.75); }
+  .visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+  select { font: inherit; font-size: .95rem; min-height: 44px; background: #2a2a2a; color: #fff; border: 0;
+    border-radius: 10px; padding: 0 .7em; }
+  input[type=range] { height: 44px; margin: 0; }   /* taller touch area; the track looks the same */
+
+  /* Two-way choice (Scroll or Listen), like iOS's segmented control */
+  .seg { display: inline-flex; background: #2a2a2a; border-radius: 10px; padding: 2px; }
+  .seg label { position: relative; display: flex; align-items: center; min-height: 40px; padding: 0 1.1em;
+    border-radius: 8px; color: #ddd; cursor: pointer; }
+  .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+  .seg label:has(input:checked) { background: #0a84ff; color: #fff; }
+  .seg label:has(input:focus-visible) { outline: 2px solid #64d2ff; outline-offset: 2px; }
+
+  /* Switches, used in the Settings list */
+  .sw { position: relative; width: 51px; height: 31px; flex: none; }
+  .sw input { position: absolute; inset: -7px -4px; width: calc(100% + 8px); height: 44px; opacity: 0; margin: 0; cursor: pointer; }
+  .sw i { position: absolute; inset: 0; border-radius: 16px; background: #39393d; pointer-events: none; transition: background .2s; }
+  .sw i::after { content: ''; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%;
+    background: #fff; box-shadow: 0 2px 4px rgba(0,0,0,.3); transition: transform .2s; }
+  .sw input:checked + i { background: #34c759; }
+  .sw input:checked + i::after { transform: translateX(20px); }
+  .sw input:focus-visible + i { outline: 2px solid #64d2ff; outline-offset: 2px; }
+
+  /* Prompter */
+  #prompter { display: none; height: 100%; }
+  #cam { display: none; position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover;
+    transform: scaleX(-1); z-index: 0; }
+  body.cam #cam { display: block; }
+  /* Everything the presenter reads sits in #stage, so mirroring/flipping turns it all together */
+  #stage { position: fixed; inset: 0; z-index: 1; transform: scale(var(--mx), var(--my)); }
+  body.cam #stage { background: rgba(0,0,0,.5); }
+  body.camBack #cam { transform: none; }              /* only the front camera is shown as a mirror */
+  body.camHidden #cam { display: none; }              /* camera still running (and recording), just not shown */
+  body.camHidden #stage { background: none; }
+  /* The text area starts below the Dynamic Island (or notch), so words never pass behind it */
+  #scroller { position: absolute; left: 0; right: 0; bottom: 0; top: env(safe-area-inset-top); overflow-y: scroll; scrollbar-width: none;
+    touch-action: pan-y; -webkit-overflow-scrolling: touch; }
+  #scroller::-webkit-scrollbar { display: none; }
+  #text { max-width: var(--width); margin: 0 auto; padding: var(--guide) 40px 70vh; white-space: pre-wrap;
+    color: var(--ink); font-size: 56px; line-height: var(--lh); font-weight: 500;
+    user-select: none; -webkit-user-select: none; }
+  #text span.read { opacity: .35; }
+  #text .cue { color: #6cc6ff; font-size: .55em; font-style: italic; font-weight: 400; }
+  #text .b { font-weight: 800; }
+  #text .i { font-style: italic; }
+  #text .u { text-decoration: underline; text-decoration-thickness: .06em; text-underline-offset: .12em; }
+  #text .hl { background: rgba(255, 200, 0, .35); }
+  /* What the script sorter found: anything that isn't for reading aloud is smaller and coloured */
+  #text .dir { display: block; font-size: .5em; font-style: italic; font-weight: 400; color: #6cc6ff;
+    line-height: 1.35; margin: .35em 0; }
+  #text .chip { display: inline-block; font-style: normal; font-weight: 700; font-size: .8em; letter-spacing: .06em;
+    text-transform: uppercase; padding: .05em .5em; border-radius: .4em; background: #6cc6ff26; margin-right: .5em; }
+  #text .note { display: block; font-size: .45em; font-weight: 400; color: #ffd60a; background: #ffd60a14;
+    border-left: 3px solid #ffd60a; border-radius: 4px; padding: .4em .7em; margin: .45em 0; line-height: 1.35; }
+  #text .note .chip { background: #ffd60a26; }
+  #text .who { display: inline-block; font-size: .4em; font-weight: 800; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--who); border: 2px solid var(--who); border-radius: 999px; padding: 0 .7em; margin-right: .6em;
+    line-height: 1.6; vertical-align: .35em; font-style: normal; }
+  #text .whoLine { display: block; margin-top: .5em; line-height: 1; }
+  #text .whoLine .who { vertical-align: 0; }
+  #text .time { display: inline-block; font: 600 .38em ui-monospace, Menlo, monospace; color: #aaa; border: 1px solid #555;
+    border-radius: 4px; padding: .1em .4em; margin-right: .6em; vertical-align: .4em; }
+  #text .pause { color: #6cc6ff; font-size: .6em; font-weight: 700; }
+  body.hideDirs #text :is(.dir, .note, .cue, .time, .pause) { display: none; }
+  #text .section { font-size: .45em; font-weight: 700; color: #ff9d3b; text-transform: uppercase;
+    letter-spacing: .08em; line-height: 1.3; margin: .6em 0 .3em; padding-top: .5em; border-top: 1px solid #ff9d3b55; }
+  /* Eye contact: a narrow centred column with the reading line right under the front camera, so your
+     eyes stay close to the lens and barely move side to side. Lines further down fade, so they don't pull your eyes down. */
+  select:disabled { opacity: .4; }
+  body.eye #text { max-width: min(var(--width), 62vw); text-align: center; padding-left: 0; padding-right: 0; }
+  body.eye #scroller { -webkit-mask-image: linear-gradient(#000 calc(var(--guide) + 24vh), rgba(0,0,0,.3) calc(var(--guide) + 50vh));
+    mask-image: linear-gradient(#000 calc(var(--guide) + 24vh), rgba(0,0,0,.3) calc(var(--guide) + 50vh)); }
+  #guide { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + var(--guide)); height: 0; z-index: 2;
+    border-top: 2px solid rgba(255, 80, 80, .55); pointer-events: none; }
+  #count { position: absolute; inset: 0; z-index: 3; display: none; align-items: center; justify-content: center;
+    font-size: 40vmin; font-weight: 700; background: rgba(0,0,0,.6); pointer-events: none; }
+  #count.show { display: flex; }
+
+  /* ---- Controls: a bottom sheet, like Maps or Music. Swipe the handle or the controls up to see
+     all settings, down to tuck everything away. Three heights: peek (just the handle), compact
+     (the main controls) and full (every setting). ---- */
+  #bar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 4;
+    padding: 0 max(12px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(12px, env(safe-area-inset-left));
+    background: rgba(30, 30, 32, .82); -webkit-backdrop-filter: blur(30px) saturate(1.8); backdrop-filter: blur(30px) saturate(1.8);
+    border-radius: 18px 18px 0 0; box-shadow: 0 -1px 0 rgba(255,255,255,.08), 0 -8px 30px rgba(0,0,0,.35);
+    transform: translateY(var(--sheetY, 0px)); transition: transform .38s cubic-bezier(.2, .85, .25, 1), background .3s, box-shadow .3s; }
+  #bar.dragging { transition: none; }
+  #bar[data-state=peek]:not(.dragging) { background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  #bar[data-state=peek]:not(.dragging) :is(#status, #compact), #bar:not([data-state=full]):not(.dragging) #panel { opacity: 0; pointer-events: none; }
+  #status, #compact, #panel { transition: opacity .25s; }
+  #grab, #status, #compact { touch-action: none; }   /* vertical swipes here move the sheet */
+  #grab { display: flex; justify-content: center; align-items: center; height: 26px; cursor: grab; }
+  #grab i { width: 38px; height: 5px; border-radius: 3px; background: rgba(235,235,245,.35); }
+  #bar[data-state=peek] #grab i { background: rgba(235,235,245,.5); box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
+  #status { text-align: center; min-height: 1.2em; }
+  #time { color: #98989d; font-size: .8rem; font-variant-numeric: tabular-nums; }
+  .inner { max-width: 640px; margin: 0 auto; }
+
+  .transport { display: flex; align-items: center; justify-content: space-between; padding: 6px 4px 2px; }
+  .ibtn { width: 48px; height: 48px; min-width: 0; padding: 0; border-radius: 50%; background: rgba(120,120,128,.24);
+    color: #fff; display: inline-flex; align-items: center; justify-content: center; position: relative; cursor: pointer; }
+  .ibtn svg { width: 24px; height: 24px; }
+  .ibtn input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+  label.ibtn:has(input:checked) { background: #fff; color: #000; }
+  label.ibtn:has(input:focus-visible) { outline: 2px solid #64d2ff; outline-offset: 2px; }
+  .playbtn { width: 68px; height: 68px; min-width: 0; padding: 0; border-radius: 50%; background: #fff; color: #000; }
+  .playbtn svg { width: 30px; height: 30px; }
+  #recCtl { display: flex; gap: 10px; }
+  #recBtn { background: none; box-shadow: inset 0 0 0 3px #fff; }
+  #recBtn svg { width: 30px; height: 30px; color: #ff3b30; }
+  .ibtn:active, .playbtn:active { transform: scale(.92); filter: none; }
+  @media (prefers-reduced-motion: no-preference) { .ibtn, .playbtn { transition: transform .12s, background .2s; } }
+
+  .sliders { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 20px; padding: 4px 4px 10px; }
+  .slide { display: flex; align-items: center; gap: 8px; color: #98989d; font-size: .8rem; }
+  .slide input { flex: 1; min-width: 0; accent-color: #fff; }
+  .slide .val { min-width: 2em; text-align: right; color: #fff; font-variant-numeric: tabular-nums; }
+  .slide.off { opacity: .35; }
+  .smallA { font-size: .75rem; font-weight: 600; color: #fff; } .bigA { font-size: 1.15rem; font-weight: 600; color: #fff; }
+  @media (max-width: 420px) { .sliders { grid-template-columns: 1fr; } }
+
+  /* Settings: grouped lists, as in the iOS Settings app */
+  #panel { max-height: min(58vh, calc(100dvh - 250px)); overflow-y: auto; overscroll-behavior: contain; padding: 0 4px 18px;
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); column-gap: 20px; align-items: start; }
+  #panel.wide { max-width: none; }
+  .group h3 { margin: 18px 16px 7px; font-size: .78rem; font-weight: 400; color: #98989d; text-transform: uppercase; letter-spacing: .02em; }
+  .group .cells { background: rgba(58, 58, 60, .55); border-radius: 12px; overflow: hidden; }
+  .group .foot { margin: 7px 16px 0; font-size: .78rem; color: #98989d; line-height: 1.35; }
+  .cells .row { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    min-height: 48px; padding: 6px 16px; color: #fff; font-size: 1rem; }
+  .cells .action { position: relative; }
+  .cells > :not([hidden]) ~ :is(.row, .action)::before { content: ''; position: absolute; top: 0; left: 16px; right: 0; height: 1px;
+    background: rgba(84, 84, 88, .6); transform: scaleY(.5); transform-origin: top; }
+  .cells .row .ctl { display: flex; align-items: center; gap: 8px; flex: 0 1 55%; }
+  .cells .row .ctl input { flex: 1; min-width: 0; accent-color: #0a84ff; }
+  .cells .row .val { min-width: 2.6em; text-align: right; color: #98989d; font-variant-numeric: tabular-nums; }
+  .cells select { appearance: none; -webkit-appearance: none; background: none; color: #98989d; text-align: right;
+    padding: 0 20px 0 0; min-height: 44px; max-width: 60%; font-size: 1rem; text-overflow: ellipsis;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 16' fill='none' stroke='%2398989d' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6l3-3 3 3M2 10l3 3 3-3'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right center; background-size: 9px 15px; }
+  .cells select:focus-visible { outline: 2px solid #64d2ff; }
+  .cells .action { width: 100%; justify-content: flex-start; background: none; color: #0a84ff; border-radius: 0;
+    padding: 6px 16px; min-height: 48px; font-size: 1rem; }
+  .cells .seg { background: rgba(118,118,128,.24); border-radius: 9px; }
+  .cells .seg label { min-height: 32px; padding: 0 1em; font-size: .9rem; border-radius: 7px; }
+  .cells .seg label:has(input:checked) { background: #636366; }
+  .keys { color: #98989d; }
+  @media (hover: none) { .keysGroup { display: none; } }
+  @media (max-width: 600px) { #text { padding-left: 20px; padding-right: 20px; } }
+  #text { padding-left: max(40px, env(safe-area-inset-left)); padding-right: max(40px, env(safe-area-inset-right)); }
+  @media (max-width: 600px) { #text { padding-left: max(20px, env(safe-area-inset-left)); padding-right: max(20px, env(safe-area-inset-right)); } }
+
+  #recBadge, #micBadge, #toast { transition: bottom .38s cubic-bezier(.2, .85, .25, 1), opacity .25s; }
+  #toast { position: fixed; left: 50%; bottom: calc(var(--sheetH, 0px) + 12px); transform: translateX(-50%); z-index: 5;
+    background: rgba(40,40,40,.95); padding: 8px 14px; border-radius: 8px; font-size: .9rem;
+    opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 90vw; text-align: center; }
+  #toast.show { opacity: 1; }
+
+  [hidden] { display: none !important; }
+
+  /* Recording */
+  /* Status badges sit at the bottom corners, away from the reading line at the top */
+  #recBadge { position: fixed; z-index: 3; bottom: calc(var(--sheetH, 0px) + 12px); left: max(12px, env(safe-area-inset-left));
+    display: none; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 20px; background: rgba(0,0,0,.6);
+    font-weight: 600; font-size: .9rem; line-height: 1; font-variant-numeric: tabular-nums; }
+  #recBadge.on { display: flex; }
+  #recBadge i { width: 10px; height: 10px; border-radius: 50%; background: #ff3b30; animation: blink 1s steps(2) infinite; }
+  #recBadge.paused i { background: #ffcc00; animation: none; }
+  @keyframes blink { 50% { opacity: .2; } }
+  /* Listening light: green while it hears you, grey while it reconnects */
+  #micBadge { position: fixed; z-index: 3; bottom: calc(var(--sheetH, 0px) + 12px); right: max(12px, env(safe-area-inset-right));
+    display: none; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 12px; background: rgba(0,0,0,.6);
+    color: #ddd; font: 600 .8rem -apple-system, system-ui, sans-serif; }
+  #micBadge.on { display: flex; }
+  #micBadge i { width: 10px; height: 10px; border-radius: 50%; background: #8e8e93; transition: background .2s; }
+  #micBadge.live i { background: #34c759; }
+  #micBadge.heard i { box-shadow: 0 0 0 4px rgba(52,199,89,.35); }
+  @media (prefers-reduced-motion: reduce) {
+    #recBadge i { animation: none; }
+    #bar, #toast, .sw i, .sw i::after { transition: none; }
+  }
+
+  /* The copy shown on an external display: text only */
+  body.display #bar, body.display #toast, body.display #setup, body.display #recBadge, body.display #micBadge { display: none !important; }
+  body.display #prompter { display: block; }
+  #waiting { display: none; position: fixed; inset: 0; align-items: center; justify-content: center; color: #555; font-size: 3vw; }
+  body.display.idle #waiting { display: flex; }
+  body.display.idle #stage { display: none; }
+</style>
+</head>
+<body>
+
+<div id="setup">
+  <div class="head">
+    <h1>Teleprompter</h1>
+    <label class="btn ghost" for="file" id="openLabel" role="button" tabindex="0">Open file</label>
+    <button id="start">Start</button>
+    <input id="file" class="visually-hidden" type="file" accept=".txt,.md,.rtf,.docx,.pdf,text/plain">
+  </div>
+  <p>Paste your script below, or open a .txt, .docx, .rtf or PDF file.
+    Formatting: <code>**bold**</code> <code>*italic*</code> <code>__underline__</code> <code>==highlight==</code>.
+    The prompter sorts your script for you: headings (like <code>INTRO</code> or <code># Intro</code>) become sections you can jump to, speaker names (<code>HOST:</code>) get a coloured tag,
+    and directions (<code>[PAUSE]</code>, <code>(smile)</code>, <code>SFX: applause</code>, <code>CUT TO:</code>), notes (<code>Note: …</code>) and timings (<code>01:30</code>) show smaller and Listen skips them.
+    A <code>/</code> between words marks a breath, <code>//</code> a longer pause. Turn sorting off in Settings if it gets something wrong.
+    On a phone: tap to play/pause (while listening or recording, a tap shows the controls instead), swipe left/right to change speed, pinch to resize.
+    In Settings, choose whether the text moves by Scroll (steady speed) or Listen (follows your voice). Record starts it for you.
+    When listening, say “prompter” and then <em>back</em>, <em>restart</em>, <em>next</em>, <em>previous</em>, <em>bigger</em>, <em>smaller</em> or <em>stop</em>.</p>
+  <textarea id="input" placeholder="Paste your script here, or drag a file onto this box…"></textarea>
+</div>
+
+<div id="prompter">
+  <video id="cam" autoplay playsinline muted></video>
+  <div id="micBadge" aria-hidden="true"><i></i><span id="micText">Listening</span></div>
+  <div id="recBadge" role="timer"><i aria-hidden="true"></i><span id="recTime" aria-hidden="true">REC 0:00</span></div>
+  <div id="stage">
+    <div id="scroller"><div id="text"></div></div>
+    <div id="guide" aria-hidden="true"></div>
+    <div id="count" aria-live="assertive"></div>
+  </div>
+  <div id="bar" data-state="compact">
+    <div id="grab" role="button" tabindex="0" aria-label="Controls" aria-controls="panel" aria-expanded="false"><i></i></div>
+    <div id="status" class="inner"><span id="time"></span></div>
+    <div id="compact" class="inner">
+      <div class="transport">
+        <label class="ibtn" id="camTog"><input id="camera" type="checkbox" aria-label="Camera"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.3l1.6-2.2h7.2L17.2 7h2.3A1.5 1.5 0 0 1 21 8.5v9A1.5 1.5 0 0 1 19.5 19h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.6"/></svg></label>
+        <button class="ibtn" id="restart" aria-label="Back to start"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5v14" /><path d="M19 5.5v13L9 12z" fill="currentColor"/></svg></button>
+        <button class="playbtn" id="play" aria-label="Play"></button>
+        <span id="recCtl"><button class="ibtn" id="recBtn" aria-label="Record"></button><button class="ibtn" id="recStop" hidden aria-label="Stop recording"><svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><rect x="6.5" y="6.5" width="11" height="11" rx="2.2"/></svg></button></span>
+        <button class="ibtn" id="settings" aria-label="Settings" aria-expanded="false" aria-controls="panel"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></svg></button>
+      </div>
+      <div class="sliders">
+        <label class="slide" id="speedLabel"><span>Speed</span><input id="speed" type="range" min="1" max="20" value="5" aria-label="Scroll speed"><span class="val" id="speedVal">5</span></label>
+        <label class="slide"><span class="smallA" aria-hidden="true">A</span><input id="size" type="range" min="20" max="140" value="56" aria-label="Text size"><span class="bigA" aria-hidden="true">A</span><span class="val" id="sizeVal">56</span></label>
+      </div>
+    </div>
+    <div id="panel">
+      <section class="group"><h3>Reading</h3><div class="cells">
+        <div class="row" role="radiogroup" aria-labelledby="modeLbl"><span id="modeLbl">Text moves by</span><span class="seg">
+          <label><input type="radio" name="mode" value="scroll"> Scroll</label><label><input type="radio" name="mode" value="listen"> Listen</label>
+        </span></div>
+        <label class="row"><span>Countdown</span><select id="countdown">
+          <option value="0">Off</option><option value="3">3 seconds</option><option value="5">5 seconds</option><option value="10">10 seconds</option>
+        </select></label>
+        <label class="row"><span>Eye contact</span><span class="sw"><input id="eye" type="checkbox" role="switch"><i></i></span></label>
+        <label class="row"><span>Reading line</span><select id="guidePos">
+          <option value="top">Top</option><option value="upper">Upper third</option><option value="middle">Middle</option>
+        </select></label>
+      </div><p class="foot">Listen follows your voice. Record starts the text moving. Eye contact keeps the words in a narrow column just under the camera, so you look almost straight into it.</p></section>
+
+      <section class="group"><h3>Script</h3><div class="cells">
+        <label class="row" id="jumpRow" hidden><span>Jump to</span><select id="jump" aria-label="Jump to section"></select></label>
+        <label class="row"><span>Sort headings and directions</span><span class="sw"><input id="smart" type="checkbox" role="switch"><i></i></span></label>
+        <label class="row"><span>Show directions and notes</span><span class="sw"><input id="showDirs" type="checkbox" role="switch"><i></i></span></label>
+        <button class="action" id="edit">Edit Script</button>
+      </div></section>
+
+      <section class="group"><h3>Text</h3><div class="cells">
+        <label class="row"><span>Line spacing</span><span class="ctl"><input id="lh" type="range" min="1.1" max="2.2" step="0.1" value="1.4"><span class="val" id="lhVal">1.4</span></span></label>
+        <label class="row"><span>Width</span><span class="ctl"><input id="width" type="range" min="40" max="100" step="5" value="100"><span class="val" id="widthVal">100%</span></span></label>
+        <label class="row"><span>Colour</span><select id="ink">
+          <option value="#ffffff">White</option><option value="#ffe14d">Yellow</option><option value="#7dffb0">Green</option>
+        </select></label>
+      </div></section>
+
+      <section class="group"><h3>Camera</h3><div class="cells">
+        <label class="row"><span>Camera</span><select id="camPick"><option value="user">Front</option><option value="environment">Back</option></select></label>
+        <label class="row"><span>Show on screen</span><span class="sw"><input id="camShow" type="checkbox" role="switch"><i></i></span></label>
+      </div><p class="foot">When hidden, the camera keeps recording behind the text.</p></section>
+
+      <section class="group"><h3>Screen</h3><div class="cells">
+        <label class="row"><span>Orientation</span><select id="orient">
+          <option value="auto">Auto-rotate</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option>
+        </select></label>
+        <label class="row"><span>Mirror</span><span class="sw"><input id="mirror" type="checkbox" role="switch"><i></i></span></label>
+        <label class="row"><span>Flip upside down</span><span class="sw"><input id="flip" type="checkbox" role="switch"><i></i></span></label>
+        <label class="row" id="extRow" hidden><span>Mirror external display</span><span class="sw"><input id="extMirror" type="checkbox" role="switch"><i></i></span></label>
+      </div><p class="foot">Mirror and Flip are for glass teleprompter rigs.</p></section>
+
+      <section class="group keysGroup"><h3>Keyboard</h3><p class="foot keys">Space or Page Down: play and pause · ↑ ↓: speed · ← → or Page Up: nudge · 1–9: sections · R: record and pause · Esc: edit</p></section>
+    </div>
+  </div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<div id="waiting">Waiting for the script…</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const input = $('input'), scroller = $('scroller'), text = $('text'), bar = $('bar');
+const speed = $('speed'), size = $('size'), video = $('cam'), root = document.documentElement.style;
+
+let running = false, playing = false, last = 0, pos = 0, writing = false, touching = false;
+let target = null, words = [], norms = [], offsets = [], sections = [], cursor = 0, counting = null;
+let voiceOn = false, rec = null, stream = null, wakeLock = null, hideTimer, toastTimer;
+let sheet = 'compact', drag = null, dragged = false;   // the controls sheet
+let resume = null;   // where to pick up after "Edit text": { off, len }
+
+// ---------- Saved settings ----------
+const DISPLAY = location.hash === '#display';   // this page is the external-display copy
+const S = Object.assign({
+  speed: 5, size: Math.round(Math.min(56, Math.max(28, innerWidth / 10))), lh: 1.4,
+  width: innerWidth > 1000 ? 70 : 100, ink: '#ffffff', countdown: 3, mirror: false, flip: false, orient: 'auto', extMirror: false, camId: 'user', camShow: true, mode: 'scroll', smart: true, showDirs: true, guide: 'top', eye: false
+}, JSON.parse(localStorage.getItem('tp-settings') || '{}'));
+const save = () => { if (!DISPLAY) localStorage.setItem('tp-settings', JSON.stringify(S)); displayDirty = true; };
+let displayDirty = true;
+
+function applySettings() {
+  setSpeed(S.speed); setSize(S.size);
+  $('lh').value = S.lh; $('lhVal').textContent = (+S.lh).toFixed(1); root.setProperty('--lh', S.lh);
+  $('width').value = S.width; $('widthVal').textContent = S.width + '%'; root.setProperty('--width', S.width + 'vw');
+  $('ink').value = S.ink; root.setProperty('--ink', S.ink);
+  $('countdown').value = S.countdown; $('orient').value = S.orient;
+  $('camShow').checked = S.camShow; document.body.classList.toggle('camHidden', !S.camShow);
+  document.querySelector(`input[name=mode][value=${S.mode}]`).checked = true;
+  const eye = S.eye && !DISPLAY;
+  $('eye').checked = S.eye; document.body.classList.toggle('eye', eye);
+  $('guidePos').value = eye ? 'top' : S.guide; $('guidePos').disabled = eye;
+  root.setProperty('--guide', eye ? '4px' : { top: '16px', upper: '22vh', middle: '40vh' }[S.guide] || '16px');
+  $('smart').checked = S.smart; $('showDirs').checked = S.showDirs;
+  document.body.classList.toggle('hideDirs', !S.showDirs);
+  $('mirror').checked = S.mirror; $('flip').checked = S.flip; $('extMirror').checked = S.extMirror;
+  root.setProperty('--mx', S.mirror ? -1 : 1); root.setProperty('--my', S.flip ? -1 : 1);
+}
+
+input.value = localStorage.getItem('tp-text') || '';
+applySettings();
+if (!DISPLAY) applyOrientation(S.orient, true);
+
+// ---------- Rendering the script ----------
+const norm = w => w.toLowerCase().replace(/[’']/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+
+// Each spoken word becomes a span (for voice tracking), remembering where it sits in the source
+// text so "Edit text" can return to the same place. Only spoken words are tracked: headings,
+// speaker names, directions, notes and timings are shown in their own style and Listen skips them.
+
+// ---- Sorting a script into its parts ----
+// Words that start a line which is for the presenter, not the audience ("SFX: applause").
+const DIR_WORDS = 'action|direction|directions|cue|sfx|fx|sound|music|b-?roll|graphics?|on-?screen|lower third|super|slides?|visuals?|' +
+  'camera|cam|shot|transition|stage|props?|lighting|lights|audio|video|ost|insert|cutaway|screen|demo';
+const NOTE_WORDS = 'notes?|tip|reminder|remember|todo|to do|nb|n\\.b\\.|producer|director|comment';
+const DIR_LINE = new RegExp('^(' + DIR_WORDS + ')\\s*(\\d+)?\\s*[:–—-]\\s*(.*)$', 'i');
+const NOTE_LINE = new RegExp('^(' + NOTE_WORDS + ')\\s*[:–—-]\\s*(.*)$', 'i');
+const TRANSITION = /^(CUT TO|FADE (IN|OUT|TO BLACK)|DISSOLVE TO|SMASH CUT( TO)?|MATCH CUT( TO)?|BACK TO|INTERCUT|END|THE END)\b[^a-z]*$/;
+const SLUG = /^(INT|EXT|INT\.?\/EXT|I\/E)[.\s]/;
+const NUMBERED = /^(scene|part|section|chapter|act|segment|module|lesson|step)\s+([\divxlc]+|one|two|three|four|five|six|seven|eight|nine|ten)\b\s*([:.–—-]\s*.*)?$/i;
+const INSTRUCTION = /^(pause|beat|breathe|take a (breath|beat|pause)|smile|nod|applause|laugh(ter)?|look (at|into|to) (the )?(camera|lens|audience|screen)|turn to (the )?(camera|screen|audience)|next slide|change slide|advance slide|slow down|speed up|wait for .{1,30}|hold for .{1,20})[\s.!…]*$/i;
+const CUE_WORDS = /^(pause|long pause|short pause|beat|breath|breathe|smile|smiles|laugh|laughs|laughing|chuckle|sigh|sighs|nod|nods|look up|look at camera|slow|slower|faster|slowly|emphasis|emphasise|emphasize|louder|softer|quietly|whisper|whispers|gesture|point|click|next slide|wait|applause|beat\.|cont'?d|v\.?o\.?|o\.?s\.?|o\.?c\.?|off|aside|to camera|to audience|pointing.*|gestur.*|holding up.*|holds up.*|walks.*|turns.*)$/i;
+const ROLES = /^(host|co-?host|presenter|narrator|guest|interviewer|interviewee|moderator|panel(l)?ist|speaker\s*\d*|voice-?over|vo|q|a|question|answer|you|me|both|all|everyone)$/i;
+const SPEAKER = /^([A-Z][\p{L}.'’-]*(?:\s+[A-Z][\p{L}.'’-]*){0,2}|[A-Z]{1,3}\d?)(\s*\([^)]*\))?\s*:\s+(\S.*)$/u;
+const TIMECODE = /^\(?\[?(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[-–—]\s*\d{1,2}:\d{2}(?::\d{2})?)?)\]?\)?\s*[-–—|]?\s*/;
+const isCaps = t => /\p{Lu}/u.test(t) && !/\p{Ll}/u.test(t) && t.replace(/[^\p{L}]/gu, '').length >= 2;
+const speakerColours = ['#ff9f0a', '#64d2ff', '#bf5af2', '#30d158', '#ff6482', '#ffd60a'];
+
+// Decide what every line is. Two passes: the first counts likely speaker names, because a name
+// becomes a speaker only if it is used that way more than once (or is plainly a role, or in capitals).
+function sortScript(lines) {
+  const capsLines = lines.filter(l => /\p{L}/u.test(l)).filter(l => isCaps(l)).length;
+  const mostlyCaps = capsLines > lines.filter(l => /\p{L}/u.test(l)).length * .5;   // a script typed in capitals
+  const said = {}, alone = {};
+  lines.forEach((l, n) => {
+    const t = l.trim(), m = t.match(SPEAKER);
+    if (m && !DIR_LINE.test(t) && !NOTE_LINE.test(t)) said[m[1].toLowerCase()] = (said[m[1].toLowerCase()] || 0) + 1;
+    const name = t.replace(/\s*\([^)]*\)$/, '');
+    if (!mostlyCaps && isCaps(name) && name.split(/\s+/).length <= 3 && !/[.!?:]$/.test(name) && lines[n + 1]?.trim())
+      alone[name] = (alone[name] || 0) + 1;
+  });
+  const isSpeaker = name => ROLES.test(name) || (said[name.toLowerCase()] || 0) >= 2 || (isCaps(name) && !mostlyCaps);
+  const out = [];
+  for (const line of lines) {
+    const t = line.trim();
+    let r = { kind: 'say' };
+    if (!t) { out.push({ kind: 'blank' }); continue; }
+    const md = t.match(/^#{1,3}\s+(.+)$/);
+    const name = t.replace(/\s*\(([^)]*)\)$/, '');
+    if (md) r = { kind: 'head', title: md[1].trim() };
+    else if (!S.smart) r = /^\[[^\]]*\]$/.test(t) ? { kind: 'dir', body: t.slice(1, -1) } : { kind: 'say' };
+    else if (/^(\/\/|<<|>>)/.test(t) && !/^\/\/\s*$/.test(t)) r = { kind: 'note', body: t.replace(/^(\/\/|<<|>>)\s*/, '').replace(/\s*>>$/, '') };
+    else if (/^\[[^\]]*\]$|^\([^)]*\)$|^\{[^}]*\}$|^<[^>]*>$/.test(t)) r = { kind: 'dir', body: t.slice(1, -1).trim() };
+    else if (NOTE_LINE.test(t)) { const m = t.match(NOTE_LINE); r = { kind: 'note', label: m[1], body: m[2] }; }
+    else if (DIR_LINE.test(t)) {
+      const m = t.match(DIR_LINE); r = { kind: 'dir', label: m[1] + (m[2] ? ' ' + m[2] : ''), body: m[3] };
+    }
+    else if (TRANSITION.test(t) || INSTRUCTION.test(t)) r = { kind: 'dir', body: t };
+    else if (SLUG.test(t) && isCaps(t)) r = { kind: 'head', title: t };
+    else if (NUMBERED.test(t) && t.split(/\s+/).length <= 10 && !/[.!?]$/.test(t)) r = { kind: 'head', title: t };
+    else if ((alone[name] || 0) >= 2 || (alone[name] && ROLES.test(name))) r = { kind: 'who', name, aside: t.match(/\(([^)]*)\)$/)?.[1] };
+    else if (!mostlyCaps && isCaps(t) && t.split(/\s+/).length <= 8 && !/[.!?,;]$/.test(t)) r = { kind: 'head', title: t };
+    else {
+      const tc = t.match(TIMECODE);
+      const rest = tc && tc[0].length < t.length ? t.slice(tc[0].length) : t;
+      const sp = rest.match(SPEAKER);
+      if (tc && /\d:\d/.test(tc[1])) r.time = tc[1];
+      if (sp && isSpeaker(sp[1]) && !DIR_LINE.test(rest)) { r.who = sp[1]; r.aside = sp[2]?.trim().slice(1, -1); }
+    }
+    out.push(r);
+  }
+  return out;
+}
+
+let found = { head: 0, who: new Set(), dir: 0, note: 0 };
+const summary = () => {
+  const bits = [];
+  if (found.head) bits.push(found.head + (found.head === 1 ? ' heading' : ' headings'));
+  if (found.who.size) bits.push(found.who.size + (found.who.size === 1 ? ' speaker' : ' speakers'));
+  if (found.dir) bits.push(found.dir + (found.dir === 1 ? ' direction' : ' directions'));
+  if (found.note) bits.push(found.note + (found.note === 1 ? ' note' : ' notes'));
+  return bits.length ? 'Found ' + bits.join(', ') : '';
+};
+
+function render(src) {
+  text.textContent = ''; words = []; norms = []; offsets = []; sections = [];
+  found = { head: 0, who: new Set(), dir: 0, note: 0 };
+  const lines = src.split('\n'), kinds = sortScript(lines), colours = {};
+  const colourOf = name => colours[name.toLowerCase()] ??= speakerColours[Object.keys(colours).length % speakerColours.length];
+  const el = (tag, cls, txt) => { const e = document.createElement(tag); e.className = cls; if (txt != null) e.textContent = txt; return e; };
+  const whoTag = (name, aside) => {
+    found.who.add(name.toLowerCase());
+    const w = el('span', 'who', name + (aside ? ' · ' + aside : ''));
+    w.style.setProperty('--who', colourOf(name));
+    return w;
+  };
+  let off = 0;
+  lines.forEach((line, n) => {
+    const k = kinds[n], lead = line.length - line.trimStart().length;
+    const block = k.kind === 'head' || k.kind === 'dir' || k.kind === 'note' || k.kind === 'who';
+    if (k.kind === 'head') {
+      const h = el('div', 'section', k.title);
+      text.appendChild(h); sections.push({ title: k.title, el: h, off }); found.head++;
+    } else if (k.kind === 'who') {
+      const d = el('div', 'whoLine'); d.appendChild(whoTag(k.name, k.aside)); text.appendChild(d);
+    } else if (k.kind === 'dir' || k.kind === 'note') {
+      const d = el('div', k.kind);
+      if (k.label) d.appendChild(el('span', 'chip', k.label));
+      d.appendChild(document.createTextNode(k.body ?? line.trim()));
+      text.appendChild(d); found[k.kind]++;
+    } else {
+      let body = line, at = off;
+      if (k.time || k.who) {   // a timing and/or speaker at the start: show them as tags, then the words
+        const cut = line.trimStart();
+        let rest = cut;
+        if (k.time) { text.appendChild(el('span', 'time', k.time)); rest = rest.replace(TIMECODE, ''); }
+        if (k.who) { text.appendChild(whoTag(k.who, k.aside)); rest = rest.replace(/^[^:]*:\s*/, ''); }
+        at = off + line.length - rest.length; body = rest;
+      }
+      renderLine(body, at);
+    }
+    if (!block && n < lines.length - 1) text.appendChild(document.createTextNode('\n'));
+    off += line.length + 1;
+  });
+  buildJumpMenu();
+}
+// Re-draw after a setting changes, staying on the same words
+function rerender() {
+  if (!running) return;
+  const i = wordAtGuide(), at = offsets[i] ?? 0;
+  render(input.value || 'Nothing to show yet.'); displayDirty = true;
+  const j = offsets.findIndex(o => o >= at);
+  if (words.length) scrollToWord(j < 0 ? words.length - 1 : j);
+}
+
+// A bracketed bit inside a spoken line: a direction ("(smile)", "[slide 4]") or part of the sentence?
+const isCue = inner => {
+  const t = inner.trim();
+  return !!t && (CUE_WORDS.test(t) || /^(slide|clip|vt|video|graphic|sfx|music)\b/i.test(t) || (isCaps(t) && t.length > 1 && !/^[A-Z]{2,5}$/.test(t)));
+};
+
+function renderLine(line, base) {
+  const st = { b: 0, i: 0, u: 0, hl: 0 };   // formatting resets at each line so a stray * can't run on
+  const cls = () => Object.keys(st).filter(k => st[k]).join(' ');
+  const split = str => str.split(S.smart ? /(\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|<<[^>]*>>|\*\*|__|==|\*|\s+)/ : /(\[[^\]]*\]|\*\*|__|==|\*|\s+)/);
+  const queue = split(line).map(t => [t, 0]);
+  let p = 0;
+  while (queue.length) {
+    const [tok] = queue.shift();
+    if (!tok) continue;
+    const at = base + p; p += tok.length;
+    if (tok === '**') { st.b ^= 1; continue; }
+    if (tok === '__') { st.u ^= 1; continue; }
+    if (tok === '==') { st.hl ^= 1; continue; }
+    if (tok === '*') { st.i ^= 1; continue; }
+    const s = document.createElement('span');
+    s.textContent = tok;
+    if (/^\s+$/.test(tok)) {
+      if (st.u || st.hl) { s.className = cls(); text.appendChild(s); }   // keep underline/highlight unbroken
+      else text.appendChild(document.createTextNode(tok));
+      continue;
+    }
+    if (tok[0] === '[' && tok.endsWith(']') || /^(\{.*\}|<<.*>>)$/.test(tok)) { s.className = 'cue'; text.appendChild(s); continue; }
+    if (tok[0] === '(' && tok.endsWith(')')) {
+      if (isCue(tok.slice(1, -1))) { s.className = 'cue'; text.appendChild(s); continue; }
+      // part of the sentence: read its words like any others
+      p -= tok.length;
+      queue.unshift(...tok.split(/(\*\*|__|==|\*|\s+)/).map(t => [t, 0]));
+      continue;
+    }
+    if (S.smart && (tok === '/' || tok === '//' || tok === '|' || tok === '||')) {
+      s.className = 'pause'; s.textContent = tok.length > 1 ? '‖' : '|'; text.appendChild(s); continue;
+    }
+    s.className = cls();
+    text.appendChild(s);
+    const n = norm(tok);
+    if (n) { words.push(s); norms.push(n); offsets.push(at); }
+  }
+}
+
+// ---------- Sections ----------
+function buildJumpMenu() {
+  const sel = $('jump');
+  $('jumpRow').hidden = !sections.length;
+  sel.innerHTML = '<option value="">Choose…</option>' +
+    sections.map((s, i) => `<option value="${i}">${i < 9 ? (i + 1) + '. ' : ''}${s.title.replace(/[<&]/g, c => c === '<' ? '&lt;' : '&amp;')}</option>`).join('');
+}
+function jumpToSection(i) {
+  const s = sections[i];
+  if (!s) return;
+  const w = offsets.findIndex(o => o >= s.off);
+  scrollToY(s.el.offsetTop - guideY() + s.el.offsetHeight * .4, w < 0 ? words.length : w);
+  toast(s.title);
+}
+function scrollToWord(i) {
+  if (!words.length) return;
+  i = Math.max(0, Math.min(words.length - 1, i));
+  scrollToY(words[i].offsetTop - guideY(), i);
+}
+function scrollToY(y, wordIndex) {
+  pos = Math.max(0, Math.min(maxScroll(), y));
+  writing = true; scroller.scrollTop = pos; writing = false;
+  target = null;
+  if (voiceOn) setCursor(wordIndex, false);
+}
+const wordAtGuide = () => {
+  const y = scroller.scrollTop + guideY();
+  const i = words.findIndex(w => w.offsetTop >= y - 5);
+  return i < 0 ? words.length - 1 : i;
+};
+
+// ---------- Importing files ----------
+// In the iOS app, the app shows its own Files picker and hands the file back here.
+const nativePick = window.webkit?.messageHandlers?.pickFile;
+if (nativePick) $('openLabel').addEventListener('click', e => { e.preventDefault(); nativePick.postMessage(''); });
+window.__nativeFile = (name, b64) => {
+  const bin = atob(b64), u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  importFile(new File([u8], name));
+};
+$('file').onchange = e => { const f = e.target.files[0]; if (f) importFile(f); e.target.value = ''; };
+input.addEventListener('dragover', e => e.preventDefault());
+input.addEventListener('drop', e => {
+  const f = e.dataTransfer.files[0];
+  if (!f) return;
+  e.preventDefault();
+  importFile(f);
+});
+
+async function importFile(f) {
+  const ext = (f.name.split('.').pop() || '').toLowerCase();
+  try {
+    let t;
+    if (ext === 'docx') t = await docxToText(await f.arrayBuffer());
+    else if (ext === 'rtf') t = rtfToText(await f.text());
+    else if (ext === 'pdf') t = await pdfToText(await f.arrayBuffer());
+    else if (ext === 'doc' || ext === 'pages') throw new Error('Save it as .docx or PDF first, then open that.');
+    else t = await f.text();
+    t = t.replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (!t) throw new Error('No text found in that file.');
+    input.value = t; resume = null;
+    toast('Opened ' + f.name);
+  } catch (err) {
+    toast(err.message || 'Couldn’t read that file.');
+  }
+}
+
+// .docx is a zip; read word/document.xml out of it with the browser's own deflate support.
+async function unzipEntry(buf, name) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf), dec = new TextDecoder();
+  let e = buf.byteLength - 22;
+  while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('That doesn’t look like a Word file.');
+  let p = dv.getUint32(e + 16, true);
+  for (let i = dv.getUint16(e + 10, true); i > 0; i--) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+    const local = dv.getUint32(p + 42, true);
+    if (dec.decode(u8.subarray(p + 46, p + 46 + nlen)) === name) {
+      const startAt = local + 30 + dv.getUint16(local + 26, true) + dv.getUint16(local + 28, true);
+      const data = u8.subarray(startAt, startAt + size);
+      if (method === 0) return dec.decode(data);
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return await new Response(stream).text();
+    }
+    p += 46 + nlen + xlen + clen;
+  }
+  throw new Error('No text found in that Word file.');
+}
+
+async function docxToText(buf) {
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const doc = new DOMParser().parseFromString(await unzipEntry(buf, 'word/document.xml'), 'application/xml');
+  const first = (el, tag) => el && el.getElementsByTagNameNS(W, tag)[0];
+  const isOn = (pr, tag) => {
+    const el = first(pr, tag);
+    if (!el) return false;
+    const v = el.getAttributeNS(W, 'val');
+    return !['0', 'false', 'none'].includes(v);
+  };
+  const out = [];
+  for (const para of doc.getElementsByTagNameNS(W, 'p')) {
+    // Collect runs, merging neighbours with the same formatting (Word splits words into many runs)
+    const runs = [];
+    for (const r of para.getElementsByTagNameNS(W, 'r')) {
+      let t = '';
+      for (const n of r.childNodes) {
+        if (n.localName === 't') t += n.textContent;
+        else if (n.localName === 'tab') t += ' ';
+        else if (n.localName === 'br') t += '\n';
+      }
+      if (!t) continue;
+      const pr = first(r, 'rPr');
+      const fmt = (isOn(pr, 'b') ? 'b' : '') + (isOn(pr, 'i') ? 'i' : '') + (isOn(pr, 'u') ? 'u' : '');
+      if (runs.length && runs[runs.length - 1].fmt === fmt) runs[runs.length - 1].t += t;
+      else runs.push({ t, fmt });
+    }
+    const style = first(para, 'pStyle')?.getAttributeNS(W, 'val') || '';
+    if (/^(heading|title)/i.test(style)) {
+      const title = runs.map(r => r.t).join('').trim();
+      if (title) { out.push('# ' + title); continue; }
+    }
+    out.push(runs.map(({ t, fmt }) => {
+      const core = t.trim();
+      if (!core || !fmt) return t;
+      let m = core;
+      if (fmt.includes('u')) m = '__' + m + '__';
+      if (fmt.includes('i')) m = '*' + m + '*';
+      if (fmt.includes('b')) m = '**' + m + '**';
+      return t.match(/^\s*/)[0] + m + t.match(/\s*$/)[0];
+    }).join(''));
+  }
+  return out.join('\n');
+}
+
+function rtfToText(rtf) {
+  const skipDest = /^(fonttbl|colortbl|stylesheet|info|pict|header|footer|headerl|headerr|footerl|footerr|footnote|themedata|colorschememapping|datastore|latentstyles|listtable|listoverridetable|rsidtbl|generator|xmlnstbl|mmathPr|object|filetbl|revtbl)$/;
+  let out = '', skip = false;
+  const stack = [];
+  for (let i = 0; i < rtf.length; i++) {
+    const c = rtf[i];
+    if (c === '{') { stack.push(skip); continue; }
+    if (c === '}') { skip = stack.length ? stack.pop() : false; continue; }
+    if (c === '\r' || c === '\n') continue;
+    if (c !== '\\') { if (!skip) out += c; continue; }
+    const n = rtf[i + 1];
+    if (n === '\\' || n === '{' || n === '}') { if (!skip) out += n; i++; continue; }
+    if (n === '*') { skip = true; i++; continue; }
+    if (n === "'") { if (!skip) out += String.fromCharCode(parseInt(rtf.substr(i + 2, 2), 16)); i += 3; continue; }
+    if (n === '~') { if (!skip) out += ' '; i++; continue; }
+    if (n === '\n' || n === '\r') { if (!skip) out += '\n'; i++; continue; }   // backslash + line break = new paragraph
+    const m = /^([a-z]+)(-?\d+)? ?/i.exec(rtf.slice(i + 1, i + 40));
+    if (!m) { i++; continue; }
+    i += m[0].length;
+    const word = m[1];
+    if (skipDest.test(word)) skip = true;
+    else if (!skip) {
+      if (word === 'par' || word === 'line') out += '\n';
+      else if (word === 'tab') out += ' ';
+      else if (word === 'u') { let code = +m[2]; if (code < 0) code += 65536; out += String.fromCharCode(code); i++; }
+    }
+  }
+  return out;
+}
+
+function toBase64(u8) {
+  let bin = '';
+  for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+// PDFs are read by the iOS app (PDFKit). Plain browsers can't without a large library.
+async function pdfToText(buf) {
+  const h = window.webkit?.messageHandlers?.pdf;
+  if (!h) throw new Error('PDF import works in the iOS app. Here, copy the text out of the PDF and paste it in.');
+  const raw = await h.postMessage(toBase64(new Uint8Array(buf)));
+  // PDF text has a hard break at the end of every line: rejoin lines unless one ends a sentence.
+  return raw.replace(/([^.!?:”"\n])\n(?!\n)/g, '$1 ');
+}
+
+// ---------- Start / edit ----------
+function start() {
+  localStorage.setItem('tp-text', input.value);
+  render(input.value || 'Nothing to show yet.');
+  displayDirty = true;
+  if (S.smart && summary()) toast(summary());
+  $('setup').style.display = 'none';
+  $('prompter').style.display = 'block';
+  document.documentElement.requestFullscreen?.().catch(() => {});
+  applyOrientation(S.orient, true);
+  keepAwake();
+  restart();
+  // Back from "Edit text": pick up at the same words, unless the script was swapped for another one
+  if (resume && Math.abs(input.value.length - resume.len) < resume.len * 0.3) {
+    const i = offsets.findIndex(o => o >= resume.off);
+    scrollToWord(i < 0 ? words.length - 1 : i);
+    toast('Picked up where you left off');
+  }
+  resume = null;
+  running = true; last = performance.now(); requestAnimationFrame(loop);
+  requestAnimationFrame(() => setSheet('compact'));
+}
+
+function edit() {
+  const i = wordAtGuide();
+  resume = (pos > 0 && i >= 0) ? { off: offsets[i], len: input.value.length } : null;
+  pause();
+  running = false;
+  setCamera(false); $('camera').checked = false;
+  wakeLock?.release().catch(() => {}); wakeLock = null;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  $('prompter').style.display = 'none'; $('setup').style.display = 'flex';
+  sendDisplay({ type: 'idle' });
+  if (resume) {   // put the text cursor at the same spot, ready for a quick fix
+    input.setSelectionRange(resume.off, resume.off);
+    const lineNo = input.value.slice(0, resume.off).split('\n').length;
+    input.scrollTop = Math.max(0, (lineNo - 3) * 24);
+  }
+}
+
+// ---------- Scrolling ----------
+const maxScroll = () => scroller.scrollHeight - scroller.clientHeight;
+const guideY = () => $('guide').offsetTop - scroller.offsetTop;   // the reading line, measured inside the text area
+
+function loop(now) {
+  if (!running) return;
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (!touching) {
+    let move = false;
+    if (playing && !voiceOn) {
+      pos += speed.value * 12 * dt;                // pixels per second
+      if (pos >= maxScroll()) { pos = maxScroll(); pause(); }
+      move = true;
+    } else if (voiceOn && target !== null && Math.abs(target - pos) > 0.5) {
+      pos += (target - pos) * Math.min(1, dt * 5); // ease towards the spoken line
+      move = true;
+    }
+    if (move) { writing = true; scroller.scrollTop = pos; writing = false; }
+  }
+  syncDisplay();
+  requestAnimationFrame(loop);
+}
+
+// Follow manual scrolling (wheel, drag, momentum)
+scroller.addEventListener('scroll', () => {
+  if (writing) return;
+  if (Math.abs(scroller.scrollTop - pos) > 2) { pos = scroller.scrollTop; target = null; }
+});
+
+function play() {
+  const secs = +S.countdown;
+  if (secs > 0) return runCountdown(secs);
+  begin();
+}
+function begin() {
+  if (voiceOn && !startVoice()) return;
+  if (voiceOn) toast('Listening… start reading');
+  if (counting === null && +S.countdown > 0) haptic('light');   // countdown just finished
+  playing = true; setPlay('Pause'); scheduleHide();
+}
+function runCountdown(n) {
+  const el = $('count');
+  setPlay('Cancel');
+  el.textContent = n; el.classList.add('show');
+  counting = setInterval(() => {
+    n -= 1;
+    if (n > 0) { el.textContent = n; return; }
+    cancelCountdown();
+    begin();
+  }, 1000);
+}
+function cancelCountdown() {
+  clearInterval(counting); counting = null; $('count').classList.remove('show');
+}
+function pause() {
+  cancelCountdown();
+  playing = false; setPlay(voiceOn ? 'Listen' : 'Play');
+  stopVoice(); showBar();
+}
+function toggle() { (playing || counting) ? pause() : play(); }
+function restart() {
+  pause(); pos = 0; target = null; scroller.scrollTop = 0; setCursor(0, false);
+}
+function nudge(px) {
+  pos = Math.max(0, Math.min(maxScroll(), pos + px)); scroller.scrollTop = pos; target = null;
+}
+
+function setSpeed(v) {
+  speed.value = Math.max(1, Math.min(20, v)); $('speedVal').textContent = speed.value;
+  S.speed = +speed.value; save();
+}
+function setSize(v) {
+  size.value = Math.max(20, Math.min(140, Math.round(v)));
+  text.style.fontSize = size.value + 'px'; $('sizeVal').textContent = size.value;
+  S.size = +size.value; save();
+  if (voiceOn && cursor) setCursor(cursor);
+}
+
+// ---------- Orientation ----------
+// In the iOS app the app itself locks rotation; in browsers this only works in full screen on some phones.
+function applyOrientation(v, quiet) {
+  const native = window.webkit?.messageHandlers?.orientation;
+  if (native) { native.postMessage(v); return; }
+  if (!screen.orientation?.lock) { if (!quiet && v !== 'auto') toast('This browser can’t lock rotation'); return; }
+  if (v === 'auto') { screen.orientation.unlock?.(); return; }
+  screen.orientation.lock(v).catch(() => { if (!quiet) toast('This browser can’t lock rotation'); });
+}
+
+// ---------- Time left ----------
+function updateTime() {
+  if (!running || !words.length) return;
+  const el = $('time');
+  if (voiceOn) { el.textContent = (words.length - cursor) + ' words left'; return; }
+  const pxPerSec = speed.value * 12;
+  const span = words[words.length - 1].offsetTop - words[0].offsetTop + parseFloat(getComputedStyle(text).lineHeight);
+  const wpm = Math.round(words.length / span * pxPerSec * 60);
+  const left = Math.max(0, Math.round((maxScroll() - pos) / pxPerSec));
+  el.textContent = `≈${wpm} wpm · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left`;
+}
+setInterval(updateTime, 500);
+
+// ---------- Voice-paced scrolling ----------
+function setCursor(c, scroll = true) {
+  for (let j = 0; j < words.length; j++) words[j].classList.toggle('read', voiceOn && j < c);
+  cursor = c;
+  if (scroll && c > 0) target = Math.max(0, Math.min(maxScroll(), words[c - 1].offsetTop - guideY()));
+}
+
+function onSpeech(e) {
+  const all = Array.from(e.results).map(r => r[0].transcript).join(' ').split(/\s+/).map(norm).filter(Boolean);
+  if (voiceCommand(all)) return;
+  const said = all.slice(-4);
+  if (!said.length) return;
+  let best = -1, bestScore = 0;
+  const from = Math.max(0, cursor - 3), to = Math.min(norms.length - 1, cursor + 25);
+  for (let i = from; i <= to; i++) {
+    let s = 0;
+    for (let k = 0; k < said.length && i - k >= 0; k++)
+      if (norms[i - k] === said[said.length - 1 - k]) s += k === 0 ? 2 : 1;
+    if (s > bestScore) { bestScore = s; best = i; }
+  }
+  if (best >= 0 && bestScore >= (said.length === 1 ? 2 : 3)) { if (best + 1 !== cursor) setCursor(best + 1); return; }
+  // Not near where we were: you may have skipped ahead, scrolled, or the last few words were
+  // misheard. Look through the whole script for the last four words said, all in a row.
+  if (said.length < 4) return;
+  const hits = [];
+  for (let i = 3; i < norms.length; i++)
+    if (norms[i] === said[3] && norms[i - 1] === said[2] && norms[i - 2] === said[1] && norms[i - 3] === said[0]) hits.push(i);
+  if (!hits.length) return;
+  const near = hits.reduce((a, b) => Math.abs(b - cursor) < Math.abs(a - cursor) ? b : a);   // a phrase used twice: the nearer one
+  setCursor(near + 1);
+}
+
+// Listening runs in short sessions that end after a silence, a time limit or a hiccup
+// (a camera starting, a phone notification). Each time one ends, start another, waiting a
+// little longer after each failure so a lasting problem doesn't spin. Only a refusal stops it.
+let voiceFails = 0, voiceRetry = null, lastHeard = 0, heardTimer;
+function micLight(state) {   // 'off', 'wait' or 'live'
+  const b = $('micBadge');
+  b.classList.toggle('on', state !== 'off'); b.classList.toggle('live', state === 'live');
+  $('micText').textContent = state === 'live' ? 'Listening' : 'Reconnecting…';
+}
+function heard() {
+  lastHeard = Date.now(); micLight('live');
+  $('micBadge').classList.add('heard'); clearTimeout(heardTimer);
+  heardTimer = setTimeout(() => $('micBadge').classList.remove('heard'), 300);
+}
+// A session can go quiet without ending (it stops sending words but never says so). If nothing
+// has come back for 12 seconds, start a fresh one: harmless if you were simply silent.
+setInterval(() => {
+  if (!playing || !voiceOn || !rec || Date.now() - lastHeard < 12000) return;
+  const r = rec; r.onend = null; try { r.stop(); } catch {}
+  startVoice();
+}, 2000);
+function startVoice() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { toast('Listening isn’t supported in this browser'); return false; }
+  clearTimeout(voiceRetry);
+  const r = rec = new SR();
+  r.continuous = true; r.interimResults = true; r.lang = navigator.language || 'en-GB';
+  r.onresult = e => { voiceFails = 0; heard(); onSpeech(e); };
+  r.onerror = e => {
+    if (e.error === 'not-allowed') { rec = null; toast('Microphone or speech access is turned off in Settings'); pause(); return; }
+    if (e.error !== 'no-speech' && e.error !== 'aborted') voiceFails++;
+  };
+  r.onend = () => {
+    if (rec !== r || !playing || !voiceOn) return;
+    micLight('wait');
+    if (voiceFails === 4) toast('Listening keeps dropping. Still trying');
+    voiceRetry = setTimeout(() => { if (rec === r && playing && voiceOn) startVoice(); }, Math.min(3000, 150 * 2 ** voiceFails));
+  };
+  cmdDone = 0; lastHeard = Date.now(); micLight('live');
+  try { r.start(); } catch { voiceFails++; r.onend(); return true; }
+  return true;
+}
+// Spoken commands: "prompter" followed by a command word. Each listening session's transcript
+// keeps growing, so count the wake words already acted on and only act on new ones.
+const WAKE = new Set(['prompter', 'teleprompter', 'promptor']);
+const CMDS = { back: 'back', again: 'back', restart: 'restart', top: 'restart', beginning: 'restart',
+  next: 'next', skip: 'next', previous: 'prev', last: 'prev', stop: 'stop', pause: 'stop',
+  bigger: 'bigger', larger: 'bigger', smaller: 'smaller' };
+let cmdDone = 0;
+function voiceCommand(all) {
+  let busy = false;
+  for (let i = 0, k = 0; i < all.length; i++) {
+    if (!WAKE.has(all[i])) continue;
+    if (++k <= cmdDone) continue;
+    const cmd = all.slice(i + 1, i + 3).map(w => CMDS[w]).find(Boolean);
+    if (cmd) { cmdDone = k; busy = true; runCommand(cmd); }
+    else if (all.length - i > 3) cmdDone = k;   // no command followed: just a word in the script
+    else busy = true;                           // wait for the command word
+  }
+  return busy;
+}
+const endsSentence = w => /[.!?…]["”’)\]]*$/.test(w.textContent);
+function sentenceStart(i) { while (i > 0 && !endsSentence(words[i - 1])) i--; return i; }
+function sectionAtGuide() {
+  const y = scroller.scrollTop + guideY() + 5;
+  let i = -1;
+  sections.forEach((s, n) => { if (s.el.offsetTop <= y) i = n; });
+  return i;
+}
+function runCommand(cmd) {
+  haptic('light');   // confirms a spoken command was heard
+  if (cmd === 'back') {
+    let s = sentenceStart(Math.max(0, cursor - 1));
+    if (cursor - s < 3) s = sentenceStart(Math.max(0, s - 1));   // just started this one: go to the one before
+    scrollToWord(s); toast('Back a sentence');
+  } else if (cmd === 'restart') { scrollToY(0, 0); toast('Back to the start'); }
+  else if (cmd === 'next' || cmd === 'prev') {
+    const i = sectionAtGuide() + (cmd === 'next' ? 1 : -1);
+    if (!sections.length) toast('No sections in this script');
+    else if (i < 0) { scrollToY(0, 0); toast('Back to the start'); }
+    else if (i >= sections.length) toast('That’s the last section');
+    else jumpToSection(i);
+  }
+  else if (cmd === 'bigger') setSize(+size.value * 1.15);
+  else if (cmd === 'smaller') setSize(+size.value / 1.15);
+  else if (cmd === 'stop') { pause(); toast('Stopped listening'); }
+}
+
+function stopVoice() {
+  clearTimeout(voiceRetry); voiceFails = 0; micLight('off');
+  if (!rec) return;
+  const r = rec; rec = null; r.onend = null;
+  try { r.stop(); } catch {}
+}
+
+// ---------- Camera ----------
+async function setCamera(on) {
+  if (on) {
+    try {
+      stream = await openCamera(S.camId);
+      video.srcObject = stream;
+      document.body.classList.add('cam');
+      listCameras();
+    } catch (err) {
+      $('camera').checked = false;
+      toast('Camera unavailable (' + (err.name || 'error') + ')');
+    }
+  } else {
+    stopRecording();   // finish and save first, while the camera is still running
+    stream?.getTracks().forEach(t => t.stop());
+    stream = null; video.srcObject = null;
+    document.body.classList.remove('cam');
+  }
+}
+
+// "user" = front, "environment" = back, anything else is a particular camera's id (e.g. Ultra Wide).
+async function openCamera(id) {
+  const video = id === 'user' || id === 'environment' ? { facingMode: id } : { deviceId: { exact: id } };
+  let s;
+  try { s = await navigator.mediaDevices.getUserMedia({ video, audio: false }); }
+  catch (err) {
+    if (id === 'user') throw err;
+    s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });   // that camera's gone: use the front one
+  }
+  const t = s.getVideoTracks()[0], facing = t?.getSettings?.().facingMode;
+  document.body.classList.toggle('camBack', facing ? facing === 'environment' : !/front/i.test(t?.label || ''));
+  return s;
+}
+
+// Fill the camera list. Names are only available once the camera has been allowed, so until then it's Front/Back.
+async function listCameras() {
+  let cams = [];
+  try { cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.label); } catch {}
+  const sel = $('camPick');
+  const opts = cams.length ? cams.map(d => [d.deviceId, d.label]) : [['user', 'Front'], ['environment', 'Back']];
+  // Keep a front/back choice selected by showing the matching named camera
+  let value = S.camId;
+  if (cams.length && (value === 'user' || value === 'environment')) {
+    const cur = stream?.getVideoTracks()[0]?.getSettings?.().deviceId;
+    value = cams.some(d => d.deviceId === cur) ? cur : cams[0].deviceId;
+  }
+  if (!opts.some(o => o[0] === value)) opts.unshift([value, value === 'environment' ? 'Back' : 'Front']);
+  sel.innerHTML = opts.map(([v, l]) => `<option value="${v.replace(/"/g, '&quot;')}">${l.replace(/[<&]/g, c => c === '<' ? '&lt;' : '&amp;')}</option>`).join('');
+  sel.value = value;
+}
+
+async function switchCamera(id) {
+  if (recorder) {   // a recording can't change camera part-way through
+    toast('Stop recording to switch camera');
+    listCameras();
+    return;
+  }
+  S.camId = id; save();
+  if (!stream) return toast('Camera chosen. Turn Camera on to use it');
+  stream.getTracks().forEach(t => t.stop());
+  try { stream = await openCamera(id); video.srcObject = stream; listCameras(); }
+  catch (err) { setCamera(false); $('camera').checked = false; toast('Camera unavailable (' + (err.name || 'error') + ')'); }
+}
+
+// ---------- Recording ----------
+// One recorder for the whole take: Pause and Resume carry on in the same file, Stop finishes it.
+// In the iOS app each second of picture goes straight to the app, which records the sound itself
+// (from the same microphone voice scrolling uses, so both work together) and saves the joined video to Photos.
+// In a browser the file downloads when you press Stop.
+const recNative = window.webkit?.messageHandlers?.record;
+let recorder = null, recAudio = null, recSecs = 0, recTick = null, recParts = [], recQueue = Promise.resolve();
+
+async function startRecording() {
+  if (!stream) { $('camera').checked = true; await setCamera(true); if (!stream) return; }
+  if (!window.MediaRecorder) return toast('Recording isn’t supported here');
+  if (!recNative) {   // browsers: the page records the sound too
+    try { recAudio = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch { recAudio = null; toast('Recording without sound (no microphone access)'); }
+  }
+  const tracks = [...stream.getVideoTracks(), ...(recAudio ? recAudio.getAudioTracks() : [])];
+  const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+  try { recorder = new MediaRecorder(new MediaStream(tracks), type ? { mimeType: type } : undefined); }
+  catch { recAudio?.getTracks().forEach(t => t.stop()); return toast('Couldn’t start recording'); }
+  const ext = (recorder.mimeType || type || '').includes('mp4') ? 'mp4' : 'webm';
+  recParts = [];
+  recorder.ondataavailable = e => {
+    if (!e.data.size) return;
+    if (!recNative) { recParts.push(e.data); return; }
+    const part = e.data;   // send in order, one second at a time, so long takes never pile up in memory
+    recQueue = recQueue.then(async () => recNative.postMessage({ op: 'chunk', data: toBase64(new Uint8Array(await part.arrayBuffer())) }));
+  };
+  recorder.onstop = () => finishRecording(ext, recorder?.mimeType || type);
+  recNative?.postMessage({ op: 'start', ext, audio: true });
+  recorder.start(1000); haptic('medium');
+  if (!playing && counting === null) play();   // starts scrolling or listening, whichever is chosen
+  recSecs = 0;
+  recTick = setInterval(() => { if (recorder?.state === 'recording') { recSecs++; showRec(); } }, 1000);
+  showRec();
+}
+const ICON = {
+  Play: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l10.6-6.8a.8.8 0 0 0 0-1.4L9.2 4.5A.8.8 0 0 0 8 5.2z"/></svg>',
+  Pause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1.2"/><rect x="14" y="5" width="4" height="14" rx="1.2"/></svg>',
+  Listen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>',
+  Cancel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></svg>',
+  RecDot: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg>',
+  RecPause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="6" width="3.6" height="12" rx="1"/><rect x="13.4" y="6" width="3.6" height="12" rx="1"/></svg>'
+};
+const PLAY_LABEL = { Play: 'Play', Pause: 'Pause', Listen: 'Start listening', Cancel: 'Cancel countdown' };
+function setPlay(state) { $('play').innerHTML = ICON[state]; $('play').setAttribute('aria-label', PLAY_LABEL[state]); }
+// A tap you can feel (iOS app only): useful when your eyes are on the camera, not the screen.
+function haptic(kind) { window.webkit?.messageHandlers?.haptic?.postMessage(kind); }
+
+function toggleRecording() {
+  if (!recorder) return startRecording();
+  if (recorder.state === 'recording') { pauseRecording(); pause(); toast('Recording paused'); }
+  else if (recorder.state === 'paused') {
+    recorder.resume(); recNative?.postMessage({ op: 'resume' }); haptic('light');
+    if (!playing && counting === null) play();
+    if (!voiceOn) toast('Recording');
+  }
+  showRec();
+}
+function pauseRecording() {
+  if (recorder?.state !== 'recording') return;
+  recorder.pause(); recNative?.postMessage({ op: 'pause' }); haptic('light'); showRec();
+}
+function stopRecording() {
+  if (!recorder || recorder.state === 'inactive') return;
+  recorder.stop(); haptic('medium');
+}
+function finishRecording(ext, mime) {
+  clearInterval(recTick); recTick = null;
+  recAudio?.getTracks().forEach(t => t.stop()); recAudio = null;
+  recorder = null; showRec();
+  const name = 'Teleprompter ' + new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '.') + '.' + ext;
+  if (recNative) { recQueue = recQueue.then(() => recNative.postMessage({ op: 'end' })); toast('Saving video…'); return; }
+  const url = URL.createObjectURL(new Blob(recParts, { type: mime || 'video/' + ext }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  recParts = [];
+  toast('Video downloaded');
+}
+function showRec() {
+  const st = recorder?.state, on = st === 'recording' || st === 'paused';
+  // The symbols are hidden from VoiceOver, which reads just the word
+  $('recBtn').innerHTML = st === 'recording' ? ICON.RecPause : ICON.RecDot;
+  $('recBtn').setAttribute('aria-label', !on ? 'Record' : st === 'recording' ? 'Pause recording' : 'Resume recording');
+  $('recStop').hidden = !on;
+  $('recBadge').classList.toggle('on', on);
+  $('recBadge').classList.toggle('paused', st === 'paused');
+  const m = Math.floor(recSecs / 60), sec = recSecs % 60;
+  $('recTime').textContent = (st === 'paused' ? 'PAUSED ' : 'REC ') + m + ':' + String(sec).padStart(2, '0');
+  $('recBadge').setAttribute('aria-label', (st === 'paused' ? 'Recording paused at ' : 'Recording, ') +
+    (m ? m + (m === 1 ? ' minute ' : ' minutes ') : '') + sec + (sec === 1 ? ' second' : ' seconds'));
+}
+window.__toast = msg => toast(msg);
+
+// ---------- Keep screen awake ----------
+async function keepAwake() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && running) keepAwake();
+  if (document.visibilityState === 'hidden' && playing) pause();
+  if (document.visibilityState === 'hidden') pauseRecording();
+});
+
+// ---------- Controls ----------
+speed.oninput = () => setSpeed(+speed.value);
+size.oninput = () => setSize(+size.value);
+$('lh').oninput = e => { S.lh = +e.target.value; save(); applySettings(); };
+$('width').oninput = e => { S.width = +e.target.value; save(); applySettings(); };
+$('ink').onchange = e => { S.ink = e.target.value; save(); applySettings(); };
+$('countdown').onchange = e => { S.countdown = +e.target.value; save(); };
+$('orient').onchange = e => { S.orient = e.target.value; save(); applyOrientation(S.orient); };
+$('mirror').onchange = e => { S.mirror = e.target.checked; save(); applySettings(); };
+$('flip').onchange = e => { S.flip = e.target.checked; save(); applySettings(); };
+$('extMirror').onchange = e => { S.extMirror = e.target.checked; save(); };
+$('camPick').onchange = e => switchCamera(e.target.value);
+$('guidePos').onchange = e => {
+  const i = running ? wordAtGuide() : -1;
+  S.guide = e.target.value; save(); applySettings();
+  if (i >= 0) scrollToWord(i);   // stay on the same words
+};
+$('eye').onchange = e => {
+  const i = running ? wordAtGuide() : -1;
+  S.eye = e.target.checked; save(); applySettings();
+  if (i >= 0) scrollToWord(i);   // stay on the same words
+  toast(S.eye ? 'Eye contact on: keep your eyes on the top line' : 'Eye contact off');
+};
+$('smart').onchange = e => { S.smart = e.target.checked; save(); rerender(); toast(S.smart ? summary() || 'Nothing to sort in this script' : 'Showing the script as written'); };
+$('showDirs').onchange = e => { S.showDirs = e.target.checked; save(); applySettings(); rerender(); };
+$('camShow').onchange = e => { S.camShow = e.target.checked; save(); applySettings(); toast(S.camShow ? 'Camera shown' : recorder ? 'Camera hidden. Still recording' : 'Camera hidden'); };
+$('jump').onchange = e => { if (e.target.value !== '') jumpToSection(+e.target.value); e.target.value = ''; e.target.blur(); };
+$('settings').onclick = () => setSheet(sheet === 'full' ? 'compact' : 'full');
+$('openLabel').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('openLabel').click(); } });
+$('camera').onchange = e => setCamera(e.target.checked);
+$('recBtn').onclick = toggleRecording;
+$('recStop').onclick = () => { stopRecording(); pause(); };
+document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => setMode(r.value));
+function setMode(m) {
+  const wasPlaying = playing;
+  pause();
+  S.mode = m; save();
+  voiceOn = m === 'listen';
+  $('speedLabel').classList.toggle('off', voiceOn);
+  speed.disabled = voiceOn;
+  setPlay(voiceOn ? 'Listen' : 'Play');
+  setCursor(voiceOn && running ? Math.max(0, wordAtGuide()) : 0, false);   // track from the line under the guide
+  if (wasPlaying) play();
+}
+if (!DISPLAY) { setMode(S.mode); showRec(); }
+$('start').onclick = start;
+$('play').onclick = toggle;
+$('restart').onclick = restart;
+$('edit').onclick = edit;
+
+// Keyboards, Bluetooth clickers and foot pedals (most send Page Up/Down or arrow keys)
+document.addEventListener('keydown', e => {
+  if ($('prompter').style.display !== 'block') return;
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') e.target.blur();
+  const k = e.key;
+  if (k === ' ' || k === 'PageDown' || k === 'Enter') { e.preventDefault(); toggle(); }
+  else if (k === 'ArrowUp') { e.preventDefault(); setSpeed(+speed.value + 1); }
+  else if (k === 'ArrowDown') { e.preventDefault(); setSpeed(+speed.value - 1); }
+  else if (k === 'ArrowLeft' || k === 'PageUp') { e.preventDefault(); nudge(-120); }
+  else if (k === 'ArrowRight') { e.preventDefault(); nudge(120); }
+  else if (/^[1-9]$/.test(k)) jumpToSection(+k - 1);
+  else if ((k === 'r' || k === 'R') && stream) toggleRecording();
+  else if (k === 'Escape') edit();
+});
+
+// ---------- Touch: tap, swipe for speed, pinch for size ----------
+let t0 = null, pinch = null;
+const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+
+scroller.addEventListener('touchstart', e => {
+  touching = true; showBar();
+  if (e.touches.length === 2) { pinch = { d: dist(e.touches), s: +size.value }; t0 = null; }
+  else if (e.touches.length === 1) { const t = e.touches[0]; t0 = { x: t.clientX, y: t.clientY, time: Date.now() }; }
+}, { passive: true });
+
+scroller.addEventListener('touchmove', e => {
+  if (pinch && e.touches.length === 2) { e.preventDefault(); setSize(pinch.s * dist(e.touches) / pinch.d); }
+}, { passive: false });
+
+scroller.addEventListener('touchend', e => {
+  if (e.touches.length) return;
+  touching = false; pos = scroller.scrollTop;
+  if (pinch) { pinch = null; return; }
+  if (!t0) return;
+  const t = e.changedTouches[0], dx = t.clientX - t0.x, dy = t.clientY - t0.y, dt = Date.now() - t0.time;
+  t0 = null;
+  if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && dt < 300) {
+    // A tap mid-take shouldn't stop anything: while listening or recording it only shows the controls
+    if (voiceOn || recorder) setSheet(sheet === 'peek' ? 'compact' : sheet);
+    else toggle();
+  }
+  else if (Math.abs(dx) > 50 && Math.abs(dx) > 2 * Math.abs(dy) && !voiceOn) {
+    setSpeed(+speed.value + (dx > 0 ? 1 : -1)); toast('Speed ' + speed.value);
+  }
+});
+scroller.addEventListener('touchcancel', () => { touching = false; pinch = null; t0 = null; });
+
+// ---------- External display (iOS app: HDMI adapter or AirPlay) ----------
+// The phone keeps the controls; the display shows the script alone, kept on the same words.
+// Text size and width are sent as a share of the screen width, so lines wrap the same on both.
+const displayOut = window.webkit?.messageHandlers?.display;
+let displayOn = false, lastPos = '';
+window.__displayConnected = on => {
+  if (on === displayOn) { displayDirty = true; return; }
+  displayOn = on; displayDirty = true; lastPos = '';
+  $('extRow').hidden = !on;
+  toast(on ? 'External display connected' : 'External display disconnected');
+  if (on && !running) sendDisplay({ type: 'idle' });
+};
+function sendDisplay(m) { if (displayOn && displayOut) displayOut.postMessage(JSON.stringify(m)); }
+function wordIndexAt(y) {   // first word at or below y (words run top to bottom)
+  let lo = 0, hi = words.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (words[mid].offsetTop < y - 5) lo = mid + 1; else hi = mid; }
+  return lo;
+}
+function syncDisplay() {
+  if (!displayOn) return;
+  if (displayDirty) {
+    displayDirty = false; lastPos = '';
+    sendDisplay({ type: 'full', src: input.value || 'Nothing to show yet.', sizeVw: size.value / innerWidth * 100,
+      lh: S.lh, width: S.width, ink: S.ink, mirror: S.extMirror, flip: S.flip, smart: S.smart, showDirs: S.showDirs });
+  }
+  if (!words.length) return;
+  const gy = scroller.scrollTop + guideY(), i = wordIndexAt(gy);
+  const m = { type: 'pos', i, f: +((gy - words[i].offsetTop) / (size.value * S.lh)).toFixed(3),
+    cursor: voiceOn ? cursor : -1, count: $('count').classList.contains('show') ? $('count').textContent : '' };
+  const key = JSON.stringify(m);
+  if (key !== lastPos) { lastPos = key; displayOut.postMessage(key); }
+}
+displayOut?.postMessage('hello');   // in case a display was already connected when the app opened
+
+if (DISPLAY) {
+  document.body.classList.add('display', 'idle');
+  let dSize = 56, dLh = 1.4;
+  window.__display = m => {
+    if (m.type === 'idle') { document.body.classList.add('idle'); return; }
+    document.body.classList.remove('idle');
+    if (m.type === 'full') {
+      S.smart = m.smart !== false; S.showDirs = m.showDirs !== false;
+      document.body.classList.toggle('hideDirs', !S.showDirs);
+      render(m.src);
+      text.style.fontSize = m.sizeVw + 'vw'; dSize = m.sizeVw * innerWidth / 100; dLh = m.lh;
+      root.setProperty('--lh', m.lh); root.setProperty('--width', m.width + 'vw'); root.setProperty('--ink', m.ink);
+      root.setProperty('--mx', m.mirror ? -1 : 1); root.setProperty('--my', m.flip ? -1 : 1);
+      cursor = -2;
+    } else if (m.type === 'pos' && words.length) {
+      const w = words[Math.min(m.i, words.length - 1)];
+      scroller.scrollTop = w.offsetTop + m.f * dSize * dLh - guideY();
+      if (m.cursor !== cursor) { voiceOn = m.cursor >= 0; setCursor(Math.max(0, m.cursor), false); }
+      $('count').textContent = m.count; $('count').classList.toggle('show', !!m.count);
+    }
+  };
+  displayOut?.postMessage('ready');
+}
+
+// ---------- Bar and toast ----------
+// ---------- The controls sheet ----------
+function sheetOffsets() {   // how far down the sheet slides for each height
+  const total = bar.offsetHeight, pad = parseFloat(getComputedStyle(bar).paddingBottom) || 0;
+  return { full: 0, compact: Math.max(0, total - $('panel').offsetTop - pad), peek: Math.max(0, total - $('status').offsetTop - pad) };
+}
+function placeSheet(y) {
+  bar.style.setProperty('--sheetY', y + 'px');
+  document.documentElement.style.setProperty('--sheetH', Math.max(0, bar.offsetHeight - y) + 'px');
+}
+function setSheet(state) {
+  sheet = state; bar.dataset.state = state;
+  placeSheet(sheetOffsets()[state]);
+  const full = state === 'full';
+  $('grab').setAttribute('aria-expanded', full); $('settings').setAttribute('aria-expanded', full);
+  $('grab').setAttribute('aria-label', full ? 'Hide settings' : state === 'peek' ? 'Show controls' : 'Show settings');
+  if (state !== 'peek') scheduleHide();
+}
+function showBar() { if (sheet === 'peek') setSheet('compact'); scheduleHide(); }
+function scheduleHide() {
+  clearTimeout(hideTimer);
+  hideTimer = setTimeout(() => { if (playing && sheet === 'compact' && !drag) setSheet('peek'); }, 2500);
+}
+// Swipe up or down on the handle, the timer or the main controls (sliders keep their own drag)
+bar.addEventListener('pointerdown', e => {
+  if (!e.target.closest('#grab, #status, #compact') || e.target.closest('input[type=range], select')) return;
+  drag = { y0: e.clientY, start: sheetOffsets()[sheet], y: e.clientY, t: e.timeStamp, v: 0, moving: false, id: e.pointerId };
+});
+addEventListener('pointermove', e => {
+  if (!drag || e.pointerId !== drag.id) return;
+  const dy = e.clientY - drag.y0;
+  if (!drag.moving) {
+    if (Math.abs(dy) < 8) return;
+    drag.moving = true; bar.classList.add('dragging'); clearTimeout(hideTimer);
+  }
+  const max = sheetOffsets().peek;
+  let y = drag.start + dy;
+  if (y < 0) y = y / 3;                       // a little give past the top, like iOS
+  if (y > max) y = max + (y - max) / 3;
+  placeSheet(y);
+  const dt = e.timeStamp - drag.t;
+  if (dt > 0) drag.v = (e.clientY - drag.y) / dt;   // px per ms
+  drag.y = e.clientY; drag.t = e.timeStamp;
+});
+function endDrag(e) {
+  if (!drag || (e && e.pointerId !== drag.id)) return;
+  const d = drag; drag = null;
+  if (!d.moving) return;
+  bar.classList.remove('dragging');
+  dragged = true; setTimeout(() => dragged = false, 0);   // the lift isn't a tap on a button
+  const at = d.start + (d.y - d.y0) + d.v * 180;       // where a flick would carry it
+  const o = sheetOffsets();
+  const order = ['full', 'compact', 'peek'];
+  let best = order.reduce((a, b) => Math.abs(o[b] - at) < Math.abs(o[a] - at) ? b : a);
+  if (Math.abs(d.v) > .5 && best === sheet) {          // a quick short flick still goes one step that way
+    const i = order.indexOf(sheet) + (d.v > 0 ? 1 : -1);
+    best = order[Math.max(0, Math.min(2, i))];
+  }
+  setSheet(best); haptic('light');
+}
+addEventListener('pointerup', endDrag);
+addEventListener('pointercancel', endDrag);
+bar.addEventListener('click', e => { if (dragged) { e.stopPropagation(); e.preventDefault(); } }, true);
+$('grab').onclick = () => setSheet(sheet === 'peek' ? 'compact' : sheet === 'compact' ? 'full' : 'compact');
+$('grab').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('grab').click(); } };
+addEventListener('resize', () => requestAnimationFrame(() => setSheet(sheet)));
+document.addEventListener('mousemove', showBar);
+
+function toast(msg) {
+  const el = $('toast'); el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+</script>
+</body>
+</html>
