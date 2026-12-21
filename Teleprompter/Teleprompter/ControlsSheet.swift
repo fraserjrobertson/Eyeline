@@ -284,7 +284,13 @@ struct SettingsForm: View {
                     }
                 }
                 Toggle("Show on screen", isOn: $p.settings.cameraShown)
-            } header: { Text("Camera") } footer: { Text("When hidden, the camera keeps recording behind the text.") }
+                Stepper(value: $p.settings.soundShift, in: -300...300, step: 10) {
+                    LabeledContent("Sound timing", value: p.settings.soundShift == 0 ? "In step"
+                                   : "\(Int(abs(p.settings.soundShift))) ms \(p.settings.soundShift < 0 ? "earlier" : "later")")
+                }
+            } header: { Text("Camera") } footer: {
+                Text("When hidden, the camera keeps recording behind the text. If your lips and voice don’t quite match in a recording, use Sound timing: if the sound comes after your lips move, make it earlier. Some mics delay sound in a way the phone can’t measure.")
+            }
 
             Section {
                 Picker("Orientation", selection: $p.settings.orientation) {

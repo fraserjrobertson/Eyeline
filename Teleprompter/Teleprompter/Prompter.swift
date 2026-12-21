@@ -434,6 +434,7 @@ final class Prompter {
     func stopRecording() {
         guard recording != .off else { return }
         recTimer?.invalidate()
+        recorder.soundShift = settings.soundShift / 1000
         recorder.stop()
         recording = .off
         pause()

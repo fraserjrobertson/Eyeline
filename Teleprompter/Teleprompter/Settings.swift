@@ -37,6 +37,7 @@ struct PrompterSettings: Codable, Equatable {
     var readingLine = ReadingLine.top
     var eyeContact = false
     var parts = ScriptParts.all
+    var soundShift = 0.0         // ms; moves recorded sound later (+) or earlier (−) against the picture
 
     init() {}
 
@@ -62,6 +63,7 @@ struct PrompterSettings: Codable, Equatable {
         readingLine = (try? c.decodeIfPresent(ReadingLine.self, forKey: .readingLine)) ?? d.readingLine
         eyeContact = try c.decodeIfPresent(Bool.self, forKey: .eyeContact) ?? d.eyeContact
         parts = (try? c.decodeIfPresent(ScriptParts.self, forKey: .parts)) ?? d.parts
+        soundShift = try c.decodeIfPresent(Double.self, forKey: .soundShift) ?? d.soundShift
     }
 
     static func load() -> PrompterSettings {
