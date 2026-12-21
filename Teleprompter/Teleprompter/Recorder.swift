@@ -2,11 +2,6 @@ import AVFoundation
 import Photos
 import UIKit
 
-/// Builds a recording and saves it to Photos (or offers the share sheet if that fails).
-///
-/// The page records the camera picture and sends it here one second at a time. The sound is
-/// recorded here from the shared microphone, so voice-paced scrolling keeps working while
-/// recording. Pause and Resume apply to both, and on Stop the two are joined into one video.
 /// Records a take and saves it to Photos (or offers the share sheet if that fails).
 ///
 /// The camera writes the picture (stabilised) and the sound is recorded here from the shared
@@ -27,6 +22,12 @@ final class Recorder {
     private var audioPaused = false
     private var converter: AVAudioConverter?
     private var framesWritten: AVAudioFramePosition = 0
+    // Keeping the sound in time: each piece goes where the clock says it belongs, so a late start or a
+    // gap while iOS restarts the mic can't shift everything after it.
+    private var soundStart: Double?         // when the first sound written was heard (phone clock, seconds)
+    private var pausedFor: Double = 0       // total time paused since then
+    private var pausedAt: Double?
+    private var padded: AVAudioFramePosition = 0, trimmed: AVAudioFramePosition = 0
 
     /// Every recording's sound is stored in this one format. The microphone's own format can change
     /// part-way through (for example when the camera starts while Listen already has the mic running),
@@ -45,24 +46,32 @@ final class Recorder {
     }
 
     func pause() {
-        audioLock.lock(); audioPaused = true; audioLock.unlock()
+        audioLock.lock(); audioPaused = true; if soundStart != nil { pausedAt = Self.now() }; audioLock.unlock()
         CameraController.shared.setPaused(true)
     }
 
     func resume() {
-        audioLock.lock(); audioPaused = false; audioLock.unlock()
+        audioLock.lock()
+        audioPaused = false
+        if let p = pausedAt { pausedFor += Self.now() - p; pausedAt = nil }
+        audioLock.unlock()
         CameraController.shared.setPaused(false)
     }
 
     func stop() {
+        audioLock.lock(); let heard = soundStart; let paused = pausedFor; audioLock.unlock()
         let audio = finishAudio()
         Diag.log("record end: sound file \(audio == nil ? "none" : "ok")")
         guard let video = videoURL else { return }
         videoURL = nil
         if audio == nil { toast("This video has no sound: the microphone didn’t send any") }
-        CameraController.shared.finishWriting { ok in
+        CameraController.shared.finishWriting { ok, pictureStart in
             guard ok else { return self.toast("Couldn’t save the video: the camera sent no picture") }
-            self.combine(video: video, audio: audio) { self.save($0) }
+            // How much later the sound started than the picture (negative if it started first)
+            var lead = 0.0
+            if let heard, let pictureStart { lead = heard - pictureStart }
+            Diag.log(String(format: "sound starts %.3f s after picture, paused %.1f s", lead, paused))
+            self.combine(video: video, audio: audio, soundLate: lead) { self.save($0) }
         }
     }
 
@@ -77,7 +86,7 @@ final class Recorder {
                 self.audioLock.lock(); self.audioTarget = url; self.audioPaused = false; self.audioLock.unlock()
                 self.audioURL = url
                 do {
-                    try Microphone.shared.add("record") { buffer in self.write(buffer) }
+                    try Microphone.shared.add("record", timed: { buffer, when in self.write(buffer, at: when) })
                 } catch {
                     self.finishAudio()
                     self.toast("Recording without sound (couldn’t use the microphone)")
@@ -86,9 +95,14 @@ final class Recorder {
         }
     }
 
-    private func write(_ buffer: AVAudioPCMBuffer) {
+    private static func now() -> Double { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
+
+    private func write(_ buffer: AVAudioPCMBuffer, at when: AVAudioTime) {
         audioLock.lock(); defer { audioLock.unlock() }
         guard !audioPaused, buffer.frameLength > 0 else { return }
+        // When this sound was heard. Without a time from the mic, it ended just now.
+        let heard = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: when.hostTime)
+            : Self.now() - Double(buffer.frameLength) / buffer.format.sampleRate
         let target = Self.soundFormat
         if audioFile == nil, let url = audioTarget {
             let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -100,11 +114,27 @@ final class Recorder {
             Diag.log(audioFile == nil ? "couldn’t create sound file" : "first sound: \(buffer.format)")
         }
         guard let file = audioFile else { return }
+        if soundStart == nil { soundStart = heard }
+        // Where this sound belongs in the file, by the clock, against where the file has got to
+        let rate = Self.soundFormat.sampleRate
+        let due = AVAudioFramePosition(((heard - (soundStart ?? heard) - pausedFor) * rate).rounded())
+        var skip: AVAudioFramePosition = 0
+        let behind = due - framesWritten
+        if behind > AVAudioFramePosition(rate * 0.02) {
+            // Sound went missing (the mic restarting): fill the gap with silence so later sound stays in place
+            let fill = min(behind, AVAudioFramePosition(rate * 10))
+            if let quiet = AVAudioPCMBuffer(pcmFormat: Self.soundFormat, frameCapacity: AVAudioFrameCount(fill)) {
+                quiet.frameLength = AVAudioFrameCount(fill)   // new buffers start silent
+                if (try? file.write(from: quiet)) != nil { framesWritten += fill; padded += fill }
+            }
+        } else if behind < -AVAudioFramePosition(rate * 0.05) {
+            skip = -behind   // ahead of the clock: drop the overlap
+        }
 
         let input = buffer.format
         if input.sampleRate == target.sampleRate, input.channelCount == target.channelCount,
            input.commonFormat == target.commonFormat, input.isInterleaved == target.isInterleaved {
-            if (try? file.write(from: buffer)) != nil { framesWritten += AVAudioFramePosition(buffer.frameLength) }
+            writeTrimmed(buffer, skip: skip, to: file)
             return
         }
         if converter?.inputFormat != input {
@@ -122,9 +152,24 @@ final class Recorder {
             status.pointee = .haveData
             return buffer
         }
-        if error == nil, out.frameLength > 0, (try? file.write(from: out)) != nil {
-            framesWritten += AVAudioFramePosition(out.frameLength)
+        if error == nil, out.frameLength > 0 { writeTrimmed(out, skip: skip, to: file) }
+    }
+
+    /// Writes the buffer, leaving out its first `skip` frames.
+    private func writeTrimmed(_ buffer: AVAudioPCMBuffer, skip: AVAudioFramePosition, to file: AVAudioFile) {
+        let n = AVAudioFramePosition(buffer.frameLength)
+        if skip <= 0 {
+            if (try? file.write(from: buffer)) != nil { framesWritten += n }
+            return
         }
+        trimmed += min(skip, n)
+        guard skip < n, let rest = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: AVAudioFrameCount(n - skip)),
+              let from = buffer.floatChannelData, let to = rest.floatChannelData else { return }
+        rest.frameLength = AVAudioFrameCount(n - skip)
+        for c in 0..<Int(buffer.format.channelCount) {
+            to[c].update(from: from[c] + Int(skip), count: Int(n - skip))
+        }
+        if (try? file.write(from: rest)) != nil { framesWritten += n - skip }
     }
 
     @discardableResult
@@ -132,8 +177,9 @@ final class Recorder {
         Microphone.shared.remove("record")
         audioLock.lock()
         let wrote = audioFile != nil && framesWritten > 0
-        if audioURL != nil { Diag.log("sound frames written: \(framesWritten)") }
+        if audioURL != nil { Diag.log("sound frames written: \(framesWritten), silence added \(padded), trimmed \(trimmed)") }
         audioFile = nil; audioTarget = nil; converter = nil; framesWritten = 0   // releasing the file finishes it
+        soundStart = nil; pausedFor = 0; pausedAt = nil; padded = 0; trimmed = 0
         audioLock.unlock()
         defer { audioURL = nil }
         return wrote ? audioURL : nil
@@ -141,12 +187,9 @@ final class Recorder {
 
     // MARK: Joining picture and sound
 
-    /// Rebuilds the video on a clean timeline and adds the sound.
-    ///
-    /// The web view's recorder stamps frames with the phone's clock (time since it was last
-    /// restarted), so its files can claim to be hours long and may keep gaps where recording was
-    /// paused. Reading the real frame times and laying the stretches end to end from zero fixes both.
-    private func combine(video: URL, audio: URL?, done: @escaping (URL) -> Void) {
+    /// Puts the picture on a clean timeline from zero and adds the sound, `soundLate` seconds after
+    /// the first frame (as the phone's clock measured it), so the two stay in step.
+    private func combine(video: URL, audio: URL?, soundLate: Double, done: @escaping (URL) -> Void) {
         Task {
             let output = video.deletingLastPathComponent()
                 .appendingPathComponent(video.lastPathComponent.replacingOccurrences(of: " picture.", with: "."))
@@ -156,9 +199,9 @@ final class Recorder {
                 guard let videoTrack = try await picture.loadTracks(withMediaType: .video).first else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
-                let map = try await videoTrack.load(.segments)
-                var stretches = Self.recordedStretches(of: videoTrack, in: picture, map: map)
-                if stretches.isEmpty { stretches = [try await videoTrack.load(.timeRange)] }
+                // Paused time is already left out as the camera writes, so the picture is one stretch. (Cutting
+                // out any other gap in the picture would pull the sound after it out of time.)
+                let stretches = [try await videoTrack.load(.timeRange)]
 
                 let mix = AVMutableComposition()
                 let v = mix.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
@@ -178,8 +221,15 @@ final class Recorder {
                     let sound = try await audioTrack.load(.timeRange)
                     Diag.log("sound \(sound.duration.seconds) s from \(sound.start.seconds)")
                     let a = mix.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                    try a?.insertTimeRange(CMTimeRange(start: sound.start, duration: CMTimeMinimum(length, sound.duration)),
-                                           of: audioTrack, at: .zero)
+                    // Put the sound where it was heard: later than the first frame, it starts that much in;
+                    // earlier, the part from before the picture began is left out.
+                    let late = CMTime(seconds: max(0, soundLate), preferredTimescale: 48_000)
+                    let early = CMTime(seconds: max(0, -soundLate), preferredTimescale: 48_000)
+                    let from = sound.start + early
+                    let room = CMTimeMinimum(length - late, sound.duration - early)
+                    if room > .zero {
+                        try a?.insertTimeRange(CMTimeRange(start: from, duration: room), of: audioTrack, at: late)
+                    }
                 }
 
                 var exported = await Self.export(mix, to: output, preset: AVAssetExportPresetPassthrough)
@@ -200,49 +250,6 @@ final class Recorder {
                 }
             }
         }
-    }
-
-    /// The stretches of time that actually hold frames, split wherever frames stop for over half a second.
-    /// Times are worked out where the frames are stored, then moved onto the track's own timeline
-    /// with the file's map (`map`), which is what the composition works in.
-    private static func recordedStretches(of track: AVAssetTrack, in asset: AVAsset,
-                                          map: [AVAssetTrackSegment]) -> [CMTimeRange] {
-        guard let reader = try? AVAssetReader(asset: asset) else { return [] }
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)   // no decoding: just timings
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { return [] }
-        reader.add(output)
-        guard reader.startReading() else { return [] }
-        defer { reader.cancelReading() }
-
-        var stretches: [CMTimeRange] = []
-        var first = CMTime.invalid, last = CMTime.invalid
-        var frame = CMTime(value: 1, timescale: 30)
-        let gap = CMTime(value: 1, timescale: 2)
-        while let sample = output.copyNextSampleBuffer() {
-            let time = CMSampleBufferGetPresentationTimeStamp(sample)
-            guard time.isValid, CMSampleBufferGetNumSamples(sample) > 0 else { continue }
-            let length = CMSampleBufferGetDuration(sample)
-            if length.isValid, length > .zero, length < gap { frame = length }
-            if !first.isValid {
-                first = time
-            } else if time > last + gap {
-                stretches.append(CMTimeRange(start: first, end: last + frame))
-                first = time
-            }
-            if !last.isValid || time > last { last = time }
-        }
-        if first.isValid { stretches.append(CMTimeRange(start: first, end: last + frame)) }
-        return stretches.map { CMTimeRange(start: onTrack($0.start, map), duration: $0.duration) }
-    }
-
-    private static func onTrack(_ time: CMTime, _ map: [AVAssetTrackSegment]) -> CMTime {
-        let parts = map.filter { !$0.isEmpty }
-        let tiny = CMTime(value: 1, timescale: 1000)
-        guard let part = parts.first(where: {
-            time >= $0.timeMapping.source.start - tiny && time <= $0.timeMapping.source.end + tiny
-        }) ?? parts.first else { return time }
-        return part.timeMapping.target.start + (time - part.timeMapping.source.start)
     }
 
     private static func export(_ asset: AVAsset, to url: URL, preset: String) async -> Bool {

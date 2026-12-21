@@ -28,6 +28,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var lastTime = CMTime.invalid    // last frame written (on the source clock)
     private var resumeGap = false            // the next frame is the first after a pause
     private var frames = 0
+    private var firstTime = CMTime.invalid   // first frame written (on the source clock)
 
     final class PreviewView: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
@@ -182,7 +183,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         frameQueue.async {
             self.writer = nil; self.writerInput = nil; self.adaptor = nil
             self.target = url; self.paused = false; self.offset = .zero
-            self.lastTime = .invalid; self.resumeGap = false; self.frames = 0
+            self.lastTime = .invalid; self.resumeGap = false; self.frames = 0; self.firstTime = .invalid
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -194,20 +195,26 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    /// Finishes the file. Calls back on the main queue with whether a video was written.
-    func finishWriting(_ done: @escaping (Bool) -> Void) {
+    /// Finishes the file. Calls back on the main queue with whether a video was written, and when
+    /// (in seconds on the phone's clock, the one the microphone's times use) its first frame was taken.
+    func finishWriting(_ done: @escaping (Bool, Double?) -> Void) {
         frameQueue.async {
             self.target = nil
             guard let writer = self.writer, writer.status == .writing else {
                 Diag.log("picture: no frames written")
                 self.writer = nil
-                return DispatchQueue.main.async { done(false) }
+                return DispatchQueue.main.async { done(false, nil) }
             }
             let count = self.frames
+            var start: Double?
+            if self.firstTime.isValid {
+                let host = self.session.synchronizationClock.map { CMSyncConvertTime(self.firstTime, from: $0, to: CMClockGetHostTimeClock()) } ?? self.firstTime
+                start = host.seconds
+            }
             self.writerInput?.markAsFinished()
             writer.finishWriting {
                 Diag.log("picture: \(count) frames, \(writer.status == .completed ? "ok" : "failed \(String(describing: writer.error))")")
-                DispatchQueue.main.async { done(writer.status == .completed) }
+                DispatchQueue.main.async { done(writer.status == .completed, start) }
             }
             self.writer = nil; self.writerInput = nil; self.adaptor = nil
         }
@@ -255,6 +262,9 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
         let stamped = time - offset
         guard writerInput.isReadyForMoreMediaData else { return }
-        if adaptor.append(pixels, withPresentationTime: stamped) { frames += 1; lastTime = time }
+        if adaptor.append(pixels, withPresentationTime: stamped) {
+            frames += 1; lastTime = time
+            if !firstTime.isValid { firstTime = time }
+        }
     }
 }

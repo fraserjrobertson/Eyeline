@@ -10,7 +10,7 @@ final class Microphone {
 
     private var engine = AVAudioEngine()
     private let lock = NSLock()
-    private var listeners: [String: (AVAudioPCMBuffer) -> Void] = [:]
+    private var listeners: [String: (AVAudioPCMBuffer, AVAudioTime) -> Void] = [:]
     private var observers: [NSObjectProtocol] = []
     private var watchdog: Timer?
     private var lastSound = Date()   // when the mic last sent anything (guarded by lock)
@@ -18,6 +18,11 @@ final class Microphone {
 
     /// Starts sending microphone sound to `handler` (on an audio thread), starting the mic if needed.
     func add(_ name: String, _ handler: @escaping (AVAudioPCMBuffer) -> Void) throws {
+        try add(name, timed: { buffer, _ in handler(buffer) })
+    }
+
+    /// The same, with the time each piece of sound was heard, for lining it up with the camera.
+    func add(_ name: String, timed handler: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void) throws {
         lock.lock(); listeners[name] = handler; lock.unlock()
         if !engine.isRunning {
             do { try start() }
@@ -67,10 +72,10 @@ final class Microphone {
         // watchdog to try again a moment later.
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { Diag.log("mic not ready (no format)"); throw NotReady() }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, when in
             guard let self else { return }
             self.lock.lock(); self.lastSound = Date(); let handlers = Array(self.listeners.values); self.lock.unlock()
-            handlers.forEach { $0(buffer) }
+            handlers.forEach { $0(buffer, when) }
         }
     }
 
