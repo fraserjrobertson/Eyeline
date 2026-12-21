@@ -1,3 +1,4 @@
+import AVKit
 import Observation
 import SwiftUI
 import UIKit
@@ -25,7 +26,7 @@ final class Prompter {
     private(set) var heard = 0                     // goes up each time Listen hears something
     private(set) var recording = Recording.off { didSet { reportToRemote() } }
     private(set) var recSeconds = 0 { didSet { reportToRemote() } }
-    private(set) var cameraOn = false
+    private(set) var cameraOn = false { didSet { updateButtons() } }
     private(set) var cameras: [(id: String, name: String)] = []
     private(set) var toastText: String?
     private(set) var status = ""
@@ -58,6 +59,7 @@ final class Prompter {
             self.setSize(self.settings.size * scale)
         }
         canvas.onReachedEnd = { [weak self] in self?.pause() }
+        addButtons()
         canvas.onTick = { [weak self] in self?.syncDisplay() }
         canvas.map.onTapWord = { [weak self] word in
             guard let self else { return }
@@ -183,13 +185,14 @@ final class Prompter {
         s.orientation = .auto; o.orientation = .auto; s.cameraID = ""; o.cameraID = ""; s.cameraShown = true; o.cameraShown = true
         s.mode = .scroll; o.mode = .scroll; s.externalMirror = false; o.externalMirror = false
         s.soundTiming = 0; o.soundTiming = 0; s.phoneMic = false; o.phoneMic = false
-        s.voiceCleanUp = false; o.voiceCleanUp = false
+        s.voiceCleanUp = false; o.voiceCleanUp = false; s.hardwareButtons = false; o.hardwareButtons = false
         if running && s != o { build(keepWord: canvas.wordAtGuide()) }
         if settings.speed != old.speed, playing, !listening { canvas.speed = CGFloat(settings.speed) * 12 }
         if settings.orientation != old.orientation { applyOrientation() }
         if settings.cameraShown != old.cameraShown { CameraController.shared.setShown(settings.cameraShown) }
         if settings.externalMirror != old.externalMirror { buildDisplay() }
         if settings.phoneMic != old.phoneMic || settings.phoneSound != old.phoneSound { usePhoneMic() }
+        if settings.hardwareButtons != old.hardwareButtons { updateButtons() }
         if settings.voiceCleanUp != old.voiceCleanUp { Microphone.shared.setVoiceCleanUp(settings.voiceCleanUp) }
     }
 
@@ -490,6 +493,38 @@ final class Prompter {
             if !playing && countdown == nil { play() }
             if !listening { toast("Recording") }
         }
+    }
+
+    // MARK: Hardware buttons
+
+    /// The Camera Control button, the volume buttons and an AirPods stem press, as in the Camera app:
+    /// Camera Control, volume down or AirPods start recording and, pressed again, stop and save it;
+    /// volume up plays and pauses the text. iOS sends these only while the camera is on.
+    @ObservationIgnored private var buttons: AnyObject?
+
+    private func addButtons() {
+        #if !targetEnvironment(macCatalyst)
+        guard #available(iOS 17.2, *) else { return }
+        let interaction = AVCaptureEventInteraction(primary: { [weak self] event in
+            guard event.phase == .ended, let self else { return }
+            Diag.log("button: record")
+            self.recording == .off ? self.toggleRecording() : self.stopRecording()
+        }, secondary: { [weak self] event in
+            guard event.phase == .ended, let self else { return }
+            Diag.log("button: play/pause")
+            self.toggle()
+        })
+        canvas.addInteraction(interaction)
+        buttons = interaction
+        updateButtons()
+        #endif
+    }
+
+    /// Off when the camera is off or the setting is off, so the volume buttons change the volume again.
+    private func updateButtons() {
+        #if !targetEnvironment(macCatalyst)
+        if #available(iOS 17.2, *) { (buttons as? AVCaptureEventInteraction)?.isEnabled = cameraOn && settings.hardwareButtons }
+        #endif
     }
 
     func stopRecording() {

@@ -290,12 +290,15 @@ struct SettingsForm: View {
                 TimelineView(.periodic(from: .now, by: 1)) { _ in
                     LabeledContent("Effects on", value: CameraController.shared.effectsSummary())
                 }
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Toggle("Record with buttons", isOn: $p.settings.hardwareButtons)
+                }
                 Stepper(value: $p.settings.soundTiming, in: -300...300, step: 10) {
                     LabeledContent("Sound timing", value: p.settings.soundTiming == 0 ? "In step"
                                    : "\(Int(abs(p.settings.soundTiming))) ms \(p.settings.soundTiming < 0 ? "earlier" : "later")")
                 }
             } header: { Text("Camera") } footer: {
-                Text("Video effects opens Apple’s panel for Portrait (blurred background), Studio Light (a lit face) and Center Stage. They’re recorded in the video. Some only work at lower camera sizes, so turning one on may drop the recording from 4K to 1080p. When hidden, the camera keeps recording behind the text. If your lips and voice don’t quite match in a recording, use Sound timing: if the sound comes after your lips move, make it earlier. Some mics delay sound in a way the phone can’t measure.")
+                Text("Video effects opens Apple’s panel for Portrait (blurred background), Studio Light (a lit face) and Center Stage. They’re recorded in the video. Some only work at lower camera sizes, so turning one on may drop the recording from 4K to 1080p. \(UIDevice.current.userInterfaceIdiom == .phone ? "Record with buttons: while the camera is on, the Camera Control button, volume down or a press on your AirPods starts recording, and again stops and saves it. Volume up plays and pauses the text. " : "")When hidden, the camera keeps recording behind the text. If your lips and voice don’t quite match in a recording, use Sound timing: if the sound comes after your lips move, make it earlier. Some mics delay sound in a way the phone can’t measure.")
             }
 
             Section {

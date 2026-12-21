@@ -41,6 +41,7 @@ struct PrompterSettings: Codable, Equatable {
     var phoneMic = false          // Mac or iPad: connect an iPhone running the app, as a remote (and mic)
     var phoneSound = true         // …and use its mic
     var voiceCleanUp = false      // Apple's voice processing: less echo, background noise and hum
+    var hardwareButtons = true    // iPhone: Camera Control, volume buttons and AirPods record and play
 
     init() {}
 
@@ -70,6 +71,7 @@ struct PrompterSettings: Codable, Equatable {
         phoneMic = try c.decodeIfPresent(Bool.self, forKey: .phoneMic) ?? d.phoneMic
         phoneSound = try c.decodeIfPresent(Bool.self, forKey: .phoneSound) ?? d.phoneSound
         voiceCleanUp = try c.decodeIfPresent(Bool.self, forKey: .voiceCleanUp) ?? d.voiceCleanUp
+        hardwareButtons = try c.decodeIfPresent(Bool.self, forKey: .hardwareButtons) ?? d.hardwareButtons
     }
 
     static func load() -> PrompterSettings {
