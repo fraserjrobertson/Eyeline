@@ -1,13 +1,12 @@
 import AVFoundation
 import UIKit
-import WebKit
 
 /// Runs the camera natively, so recordings get Apple's video stabilisation (a web page can't turn it on).
 ///
 /// The picture is shown in `previewView`, which sits behind the see-through web view, and while
 /// recording each frame is written straight to a video file. Paused stretches are left out of the
 /// file's timeline, so the picture runs on without gaps, just like the sound.
-final class CameraController: NSObject, WKScriptMessageHandlerWithReply, AVCaptureVideoDataOutputSampleBufferDelegate {
+final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     static let shared = CameraController()
 
     let previewView = PreviewView()
@@ -45,36 +44,30 @@ final class CameraController: NSObject, WKScriptMessageHandlerWithReply, AVCaptu
         session.automaticallyConfiguresApplicationAudioSession = false
     }
 
-    // MARK: Messages from the page
+    struct Info { let id: String; let front: Bool; let cameras: [(id: String, name: String)]; let stabilisation: String }
 
-    /// "camera" messages: {op: "open", id}, {op: "close"}, {op: "show", on}.
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
-                               replyHandler: @escaping (Any?, String?) -> Void) {
-        guard let body = message.body as? [String: Any], let op = body["op"] as? String else {
-            return replyHandler(nil, "bad message")
-        }
-        switch op {
-        case "open":
-            open(id: body["id"] as? String ?? "user") { result in
+    /// Turns the camera on ("user" = front, "environment" = back, or a camera's id).
+    func open(id: String) async throws -> Info {
+        try await withCheckedThrowingContinuation { cont in
+            open(id: id) { result in
                 switch result {
-                case .success(let info): replyHandler(info, nil)
-                case .failure(let error): replyHandler(nil, error.localizedDescription)
+                case .success(let d):
+                    let list = (d["cameras"] as? [[String: String]] ?? []).map { (id: $0["id"] ?? "", name: $0["label"] ?? "") }
+                    cont.resume(returning: Info(id: d["id"] as? String ?? "", front: (d["facing"] as? String) == "user",
+                                                cameras: list, stabilisation: d["stabilisation"] as? String ?? ""))
+                case .failure(let e): cont.resume(throwing: e)
                 }
             }
-        case "close":
-            close(); replyHandler(true, nil)
-        case "show":
-            previewView.isHidden = !(body["on"] as? Bool ?? true) || input == nil
-            replyHandler(true, nil)
-        default:
-            replyHandler(nil, "unknown op")
         }
     }
 
+    /// Shows or hides the picture behind the script (it keeps running, and recording, either way).
+    func setShown(_ on: Bool) { previewView.isHidden = !on || input == nil }
+
     // MARK: Camera
 
-    struct Unavailable: LocalizedError { var errorDescription: String? { "NotFoundError" } }
-    struct Denied: LocalizedError { var errorDescription: String? { "NotAllowedError" } }
+    struct Unavailable: LocalizedError { var errorDescription: String? { "No camera available" } }
+    struct Denied: LocalizedError { var errorDescription: String? { "Camera access is turned off in Settings" } }
 
     private static func cameras() -> [AVCaptureDevice] {
         AVCaptureDevice.DiscoverySession(

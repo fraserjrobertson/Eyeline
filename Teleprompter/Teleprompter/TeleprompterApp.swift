@@ -6,11 +6,7 @@ struct TeleprompterApp: App {
 
     var body: some Scene {
         WindowGroup {
-            PrompterView()
-                .ignoresSafeArea()
-                .background(Color.black)
-                .statusBarHidden(true)
-                .persistentSystemOverlays(.hidden)
+            ContentView()
                 // Swipes on the controls sheet near the bottom edge reach the app first;
                 // a second swipe still goes Home.
                 .defersSystemGestures(on: .bottom)
@@ -21,7 +17,7 @@ struct TeleprompterApp: App {
     }
 }
 
-/// Holds the orientation lock chosen in the page's Settings.
+/// Holds the orientation lock chosen in Settings.
 final class AppDelegate: NSObject, UIApplicationDelegate {
     static let autoRotate: UIInterfaceOrientationMask =
         UIDevice.current.userInterfaceIdiom == .pad ? .all : .allButUpsideDown

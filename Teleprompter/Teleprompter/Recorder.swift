@@ -1,17 +1,22 @@
 import AVFoundation
 import Photos
 import UIKit
-import WebKit
 
 /// Builds a recording and saves it to Photos (or offers the share sheet if that fails).
 ///
 /// The page records the camera picture and sends it here one second at a time. The sound is
 /// recorded here from the shared microphone, so voice-paced scrolling keeps working while
 /// recording. Pause and Resume apply to both, and on Stop the two are joined into one video.
-final class RecordingSaver: NSObject, WKScriptMessageHandler {
-    weak var webView: WKWebView?
+/// Records a take and saves it to Photos (or offers the share sheet if that fails).
+///
+/// The camera writes the picture (stabilised) and the sound is recorded here from the shared
+/// microphone, so Listen keeps working while recording. Pause and Resume apply to both, and on
+/// Stop the two are joined into one video.
+final class Recorder {
+    var onToast: ((String) -> Void)?
+    /// Something to show the share sheet from, if saving to Photos fails.
+    var presenter: (() -> UIViewController?)?
 
-    private var handle: FileHandle?
     private var videoURL: URL?
     private var audioURL: URL?
 
@@ -22,66 +27,42 @@ final class RecordingSaver: NSObject, WKScriptMessageHandler {
     private var audioPaused = false
     private var converter: AVAudioConverter?
     private var framesWritten: AVAudioFramePosition = 0
-    private var soundExpected = false
-    private var nativeCamera = false   // the picture comes from the app's own camera, not the page
 
     /// Every recording's sound is stored in this one format. The microphone's own format can change
-    /// part-way through (for example when the camera or recorder starts while Listen already has the
-    /// mic running), so incoming sound is converted to this rather than dropped.
+    /// part-way through (for example when the camera starts while Listen already has the mic running),
+    /// so incoming sound is converted to this rather than dropped.
     private static let soundFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
                                                    channels: 1, interleaved: false)!
 
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any], let op = body["op"] as? String else { return }
-        switch op {
-        case "start":
-            finishAudio()
-            try? handle?.close()
-            nativeCamera = body["native"] as? Bool == true
-            let ext = (body["ext"] as? String) == "webm" && !nativeCamera ? "webm" : "mp4"
-            let base = "Teleprompter \(Self.stamp())"
-            let video = Self.workFolder.appendingPathComponent("\(base) picture.\(ext)")
-            videoURL = video
-            if nativeCamera {
-                handle = nil
-                CameraController.shared.startWriting(to: video)
-            } else {
-                FileManager.default.createFile(atPath: video.path, contents: nil)
-                handle = try? FileHandle(forWritingTo: video)
-            }
-            soundExpected = body["audio"] as? Bool == true
-            Diag.newTake()
-            if soundExpected { startAudio(base: base) }
-        case "chunk":
-            if let text = body["data"] as? String, let data = Data(base64Encoded: text) {
-                try? handle?.write(contentsOf: data)
-            }
-        case "pause":
-            audioLock.lock(); audioPaused = true; audioLock.unlock()
-            if nativeCamera { CameraController.shared.setPaused(true) }
-        case "resume":
-            audioLock.lock(); audioPaused = false; audioLock.unlock()
-            if nativeCamera { CameraController.shared.setPaused(false) }
-        case "end":
-            try? handle?.close()
-            handle = nil
-            let audio = finishAudio()
-            Diag.log("record end: sound file \(audio == nil ? "none" : "ok")")
-            guard let video = videoURL else { return }
-            videoURL = nil
-            if soundExpected && audio == nil { toast("This video has no sound: the microphone didn’t send any") }
-            soundExpected = false
-            if nativeCamera {
-                nativeCamera = false
-                CameraController.shared.finishWriting { ok in
-                    guard ok else { return self.toast("Couldn’t save the video: the camera sent no picture") }
-                    self.combine(video: video, audio: audio) { self.save($0) }
-                }
-            } else {
-                combine(video: video, audio: audio) { self.save($0) }
-            }
-        default:
-            break
+    func start() {
+        finishAudio()
+        let base = "Teleprompter \(Self.stamp())"
+        let video = Self.workFolder.appendingPathComponent("\(base) picture.mp4")
+        videoURL = video
+        CameraController.shared.startWriting(to: video)
+        Diag.newTake()
+        startAudio(base: base)
+    }
+
+    func pause() {
+        audioLock.lock(); audioPaused = true; audioLock.unlock()
+        CameraController.shared.setPaused(true)
+    }
+
+    func resume() {
+        audioLock.lock(); audioPaused = false; audioLock.unlock()
+        CameraController.shared.setPaused(false)
+    }
+
+    func stop() {
+        let audio = finishAudio()
+        Diag.log("record end: sound file \(audio == nil ? "none" : "ok")")
+        guard let video = videoURL else { return }
+        videoURL = nil
+        if audio == nil { toast("This video has no sound: the microphone didn’t send any") }
+        CameraController.shared.finishWriting { ok in
+            guard ok else { return self.toast("Couldn’t save the video: the camera sent no picture") }
+            self.combine(video: video, audio: audio) { self.save($0) }
         }
     }
 
@@ -90,10 +71,7 @@ final class RecordingSaver: NSObject, WKScriptMessageHandler {
     private func startAudio(base: String) {
         AVAudioApplication.requestRecordPermission { granted in
             DispatchQueue.main.async {
-                guard granted else {
-                    self.soundExpected = false
-                    return self.toast("Recording without sound (no microphone access)")
-                }
+                guard granted else { return self.toast("Recording without sound (no microphone access)") }
                 guard self.videoURL != nil else { return }   // already stopped
                 let url = Self.workFolder.appendingPathComponent("\(base) sound.m4a")
                 self.audioLock.lock(); self.audioTarget = url; self.audioPaused = false; self.audioLock.unlock()
@@ -306,19 +284,15 @@ final class RecordingSaver: NSObject, WKScriptMessageHandler {
     private func share(_ url: URL, note: String) {
         toast(note)
         Haptics.play("warning")
-        guard let webView else { return }
+        guard let top = presenter?() else { return }
         let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-        sheet.popoverPresentationController?.sourceView = webView
-        sheet.popoverPresentationController?.sourceRect = CGRect(x: webView.bounds.midX, y: webView.bounds.midY, width: 1, height: 1)
-        var top = webView.window?.rootViewController
-        while let next = top?.presentedViewController { top = next }
-        top?.present(sheet, animated: true)
+        sheet.popoverPresentationController?.sourceView = top.view
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
+        top.present(sheet, animated: true)
     }
 
     private func toast(_ text: String) {
-        guard let data = try? JSONSerialization.data(withJSONObject: [text]),
-              let json = String(data: data, encoding: .utf8) else { return }
-        webView?.evaluateJavaScript("window.__toast && window.__toast(\(json)[0])")
+        DispatchQueue.main.async { self.onToast?(text) }
     }
 
     // MARK: Helpers
