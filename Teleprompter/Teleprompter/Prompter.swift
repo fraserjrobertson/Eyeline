@@ -26,7 +26,7 @@ final class Prompter {
     private(set) var heard = 0                     // goes up each time Listen hears something
     private(set) var recording = Recording.off { didSet { reportToRemote() } }
     private(set) var recSeconds = 0 { didSet { reportToRemote() } }
-    private(set) var cameraOn = false { didSet { updateButtons() } }
+    private(set) var cameraOn = false { didSet { updateButtons(); warmMic() } }
     private(set) var cameras: [(id: String, name: String)] = []
     private(set) var toastText: String?
     private(set) var status = ""
@@ -193,7 +193,7 @@ final class Prompter {
         if settings.externalMirror != old.externalMirror { buildDisplay() }
         if settings.phoneMic != old.phoneMic || settings.phoneSound != old.phoneSound { usePhoneMic() }
         if settings.hardwareButtons != old.hardwareButtons { updateButtons() }
-        if settings.voiceCleanUp != old.voiceCleanUp { Microphone.shared.setVoiceCleanUp(settings.voiceCleanUp) }
+        if settings.voiceCleanUp != old.voiceCleanUp { Microphone.shared.setVoiceCleanUp(settings.voiceCleanUp); warmMic() }
     }
 
     /// Tells a connected iPhone remote what's happening, so its buttons match.
@@ -492,6 +492,16 @@ final class Prompter {
             Haptics.play("light")
             if !playing && countdown == nil { play() }
             if !listening { toast("Recording") }
+        }
+    }
+
+    /// Voice clean-up takes about a second to start, which left the start of each take silent. With
+    /// it on, run the mic whenever the camera is open, so it's ready before Record is pressed.
+    private func warmMic() {
+        if cameraOn && settings.voiceCleanUp {
+            try? Microphone.shared.add("warm") { _ in }
+        } else {
+            Microphone.shared.remove("warm")
         }
     }
 
