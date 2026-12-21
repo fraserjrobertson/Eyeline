@@ -58,6 +58,9 @@ extension RemoteMicLink {
 
 @Observable
 final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowserDelegate {
+    /// One for the whole app. A SwiftUI screen can be rebuilt at any moment, and a sender made by
+    /// the screen could be thrown away while a connection message for it was still on its way.
+    static let shared = RemoteMicSender()
     enum State: Equatable { case off, looking, connected(String), noMic }
     private(set) var state = State.off
     private(set) var level: Float = 0                 // 0–1, for the meter
@@ -107,7 +110,7 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
         Microphone.shared.remove("remote")
         retry?.cancel(); retry = nil
         browser?.delegate = nil; browser?.stopBrowsingForPeers(); browser = nil
-        session?.disconnect(); session = nil
+        session?.delegate = nil; session?.disconnect(); session = nil
         state = .off; level = 0
     }
 
@@ -145,7 +148,7 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
             var peak: Int32 = 0
             for i in 0..<n { peak = max(peak, abs(Int32(samples[i]))) }
             let l = min(1, Float(peak) / 20_000)
-            DispatchQueue.main.async { self.level = l }
+            DispatchQueue.main.async { [weak self] in self?.level = l }
         }
     }
 
@@ -164,8 +167,8 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
     func browser(_ browser: MCNearbyServiceBrowser, lostPeer peer: MCPeerID) {}
 
     func session(_ session: MCSession, peer: MCPeerID, didChange change: MCSessionState) {
-        DispatchQueue.main.async {
-            guard session === self.session else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, session === self.session else { return }
             switch change {
             case .connected:
                 self.state = .connected(peer.displayName)
@@ -186,7 +189,7 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
     func session(_ session: MCSession, didReceive data: Data, fromPeer peer: MCPeerID) {
         guard data.first == RemoteMicLink.status,
               let s = try? JSONDecoder().decode(RemoteStatus.self, from: data.dropFirst()) else { return }
-        DispatchQueue.main.async { self.status = s; if !s.wantsSound { self.level = 0 } }
+        DispatchQueue.main.async { [weak self] in self?.status = s; if !s.wantsSound { self?.level = 0 } }
     }
     func session(_ session: MCSession, didReceive stream: InputStream, withName name: String, fromPeer peer: MCPeerID) {}
     func session(_ session: MCSession, didStartReceivingResourceWithName name: String, fromPeer peer: MCPeerID, with progress: Progress) {}
@@ -257,8 +260,8 @@ final class RemoteMicReceiver: NSObject, MCSessionDelegate, MCNearbyServiceAdver
     }
 
     func session(_ session: MCSession, peer: MCPeerID, didChange change: MCSessionState) {
-        DispatchQueue.main.async {
-            guard session === self.session else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, session === self.session else { return }
             if change == .connected { self.connected(peer.displayName) }
             else if change == .notConnected && session.connectedPeers.isEmpty { self.connected(nil) }
         }
@@ -268,7 +271,7 @@ final class RemoteMicReceiver: NSObject, MCSessionDelegate, MCNearbyServiceAdver
     func session(_ session: MCSession, didReceive data: Data, fromPeer peer: MCPeerID) {
         if data.first == RemoteMicLink.command {
             let name = String(decoding: data.dropFirst(), as: UTF8.self)
-            DispatchQueue.main.async { self.onCommand?(name) }
+            DispatchQueue.main.async { [weak self] in self?.onCommand?(name) }
             return
         }
         guard data.first == RemoteMicLink.sound, useSound else { return }
@@ -299,7 +302,7 @@ final class RemoteMicReceiver: NSObject, MCSessionDelegate, MCNearbyServiceAdver
 // MARK: - The phone's screen: a remote, and the mic
 
 struct RemoteMicView: View {
-    @State private var sender = RemoteMicSender()
+    @State private var sender = RemoteMicSender.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
