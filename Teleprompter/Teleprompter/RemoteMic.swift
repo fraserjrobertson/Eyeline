@@ -11,6 +11,27 @@ import SwiftUI
 /// the two clocks from the quickest pieces to arrive, so recordings stay in step with the camera
 /// even when the network is slow for a moment.
 enum RemoteMicLink {
+    /// This device's name as the other one shows it. iOS gives apps only "iPhone" or "iPad",
+    /// and a Mac app is told it's an iPad, so on a Mac use the computer's own name.
+    static let deviceName: String = {
+        var name = UIDevice.current.name
+        #if targetEnvironment(macCatalyst)
+        typealias CopyName = @convention(c) (UnsafeRawPointer?, UnsafeMutablePointer<UInt32>?) -> Unmanaged<CFString>?
+        if let lib = dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration", RTLD_LAZY),
+           let symbol = dlsym(lib, "SCDynamicStoreCopyComputerName"),
+           let found = unsafeBitCast(symbol, to: CopyName.self)(nil, nil)?.takeRetainedValue() as String?, !found.isEmpty {
+            name = found
+        } else {
+            var host = ProcessInfo.processInfo.hostName
+            if host.hasSuffix(".local") { host.removeLast(6) }
+            name = host.isEmpty ? "Mac" : host.replacingOccurrences(of: "-", with: " ")
+        }
+        #endif
+        // A peer's name may be at most 63 bytes.
+        while name.utf8.count > 63 { name.removeLast() }
+        return name
+    }()
+
     static let service = "tp-mic"
     static let rate = 48_000.0
     static let wire = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: true)!
@@ -42,7 +63,7 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
     private(set) var level: Float = 0                 // 0–1, for the meter
     private(set) var status = RemoteStatus()
 
-    @ObservationIgnored private let me = MCPeerID(displayName: UIDevice.current.name)
+    @ObservationIgnored private let me = MCPeerID(displayName: RemoteMicLink.deviceName)
     @ObservationIgnored private var session: MCSession?
     @ObservationIgnored private var browser: MCNearbyServiceBrowser?
     @ObservationIgnored private var retry: DispatchWorkItem?
@@ -186,7 +207,7 @@ final class RemoteMicReceiver: NSObject, MCSessionDelegate, MCNearbyServiceAdver
     @ObservationIgnored var useSound = true { didSet { if useSound != oldValue { applySound(); report() } } }
     /// What this device is doing, for the phone's buttons.
     @ObservationIgnored var status = RemoteStatus() { didSet { if status != oldValue { report() } } }
-    @ObservationIgnored private let me = MCPeerID(displayName: UIDevice.current.name)
+    @ObservationIgnored private let me = MCPeerID(displayName: RemoteMicLink.deviceName)
     @ObservationIgnored private var session: MCSession?
     @ObservationIgnored private var advertiser: MCNearbyServiceAdvertiser?
     @ObservationIgnored private var clock = Double.infinity   // Mac time minus phone time, at its quickest
