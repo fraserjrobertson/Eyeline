@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 
 /// A short running note of what the microphone and recorder did, kept in the app's Documents
 /// folder (diag.log) so a recording problem on the phone can be traced afterwards.
@@ -9,7 +10,10 @@ enum Diag {
     }
     private static var watching = false
 
+    private static let system = Logger(subsystem: "com.fraserrobertson.Teleprompter", category: "diag")
+
     static func log(_ text: String) {
+        system.notice("\(text, privacy: .public)")   // also in the system log, where a Mac's protected app folder can't be read
         let line = "\(Date().formatted(.dateTime.hour().minute().second())) \(text)\n"
         queue.async {
             guard let data = line.data(using: .utf8) else { return }
