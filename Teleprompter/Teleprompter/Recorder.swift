@@ -45,7 +45,7 @@ final class Recorder {
     func start() {
         finishAudio()
         let base = "Teleprompter \(Self.stamp())"
-        let video = Self.workFolder.appendingPathComponent("\(base) picture.mp4")
+        let video = Self.workFolder.appendingPathComponent("\(base) picture.mov")
         videoURL = video
         CameraController.shared.startWriting(to: video)
         Diag.newTake()
@@ -206,7 +206,7 @@ final class Recorder {
         Task {
             let output = video.deletingLastPathComponent()
                 .appendingPathComponent(video.lastPathComponent.replacingOccurrences(of: " picture.", with: "."))
-                .deletingPathExtension().appendingPathExtension("mp4")
+                .deletingPathExtension().appendingPathExtension("mov")
             do {
                 let picture = AVURLAsset(url: video)
                 guard let videoTrack = try await picture.loadTracks(withMediaType: .video).first else {
@@ -246,6 +246,7 @@ final class Recorder {
                 }
 
                 var exported = await Self.export(mix, to: output, preset: AVAssetExportPresetPassthrough)
+                if !exported { exported = await Self.export(mix, to: output, preset: AVAssetExportPresetHEVCHighestQuality) }
                 if !exported { exported = await Self.export(mix, to: output, preset: AVAssetExportPresetHighestQuality) }
                 withExtendedLifetime(soundFile) {}
                 let tracks = (try? await AVURLAsset(url: output).load(.tracks).map { $0.mediaType.rawValue }) ?? []
@@ -269,7 +270,7 @@ final class Recorder {
         guard let session = AVAssetExportSession(asset: asset, presetName: preset) else { Diag.log("no export session for \(preset)"); return false }
         try? FileManager.default.removeItem(at: url)
         session.outputURL = url
-        session.outputFileType = .mp4
+        session.outputFileType = .mov
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             session.exportAsynchronously { cont.resume() }
         }

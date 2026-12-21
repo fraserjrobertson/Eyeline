@@ -1,5 +1,6 @@
 import AVFoundation
 import UIKit
+import VideoToolbox
 
 /// Runs the camera natively, so recordings get Apple's video stabilisation (a web page can't turn it on).
 ///
@@ -102,14 +103,13 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
                 self.session.beginConfiguration()
                 if let old = self.input { self.session.removeInput(old) }
-                if self.session.canSetSessionPreset(.hd1920x1080) { self.session.sessionPreset = .hd1920x1080 }
-                else { self.session.sessionPreset = .high }
                 guard self.session.canAddInput(newInput) else {
                     self.session.commitConfiguration()
                     return DispatchQueue.main.async { done(.failure(Unavailable())) }
                 }
                 self.session.addInput(newInput)
                 self.input = newInput
+                let locked = self.useSharpest(device)
                 if !self.session.outputs.contains(self.output), self.session.canAddOutput(self.output) {
                     self.output.alwaysDiscardsLateVideoFrames = false   // keep every frame for the recording
                     self.output.setSampleBufferDelegate(self, queue: self.frameQueue)
@@ -118,7 +118,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 let mode = self.stabilise(device)
                 self.session.commitConfiguration()
                 if !self.session.isRunning { self.session.startRunning() }
-                Diag.log("camera open: \(device.localizedName), \(self.session.sessionPreset.rawValue), stabilisation \(mode)")
+                // A Mac keeps a chosen format only if the camera stays locked until the session runs.
+                if locked { device.unlockForConfiguration() }
+                let size = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+                Diag.log("camera open: \(device.localizedName), \(size.width)x\(size.height), \(self.session.sessionPreset.rawValue), stabilisation \(mode)")
 
                 let list = Self.cameras().map { ["id": $0.uniqueID, "label": $0.localizedName] }
                 DispatchQueue.main.async {
@@ -129,6 +132,29 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 }
             }
         }
+    }
+
+    /// The sharpest picture this camera offers, up to 4K (3840x2160) in 16:9.
+    /// Returns true if the camera was locked to keep a chosen format, to unlock once the session runs.
+    private func useSharpest(_ device: AVCaptureDevice) -> Bool {
+        if session.canSetSessionPreset(.hd4K3840x2160) { session.sessionPreset = .hd4K3840x2160; return false }
+        #if targetEnvironment(macCatalyst)
+        // A Mac's session offers few sizes, so pick from the camera's own list instead.
+        let area = { (f: AVCaptureDevice.Format) -> Int32 in
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription); return d.width * d.height
+        }
+        let best = device.formats.filter { f in
+            let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            return d.width <= 3840 && d.width * 9 == d.height * 16
+                && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 29 }
+        }.max { area($0) < area($1) }
+        if let best, (try? device.lockForConfiguration()) != nil {
+            device.activeFormat = best
+            return true
+        }
+        #endif
+        session.sessionPreset = session.canSetSessionPreset(.hd1920x1080) ? .hd1920x1080 : .high
+        return false
     }
 
     /// Turns on the strongest stabilisation this camera offers, like the Camera app's video mode.
@@ -248,10 +274,21 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         guard !paused else { return }
 
         if writer == nil, let url = target {
-            guard let w = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { target = nil; return }
+            guard let w = try? AVAssetWriter(outputURL: url, fileType: .mov) else { target = nil; return }
             let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
-            // Plain H.264 at a high bit rate: plays everywhere and keeps the picture sharp.
-            let settings: [String: Any] = [
+            // HEVC, the format the Camera app records in, at a high bit rate (about 40 Mbit/s at 4K).
+            // H.264 is the fallback if this device can't write HEVC.
+            let hevc: [String: Any] = [
+                AVVideoCodecKey: AVVideoCodecType.hevc,
+                AVVideoWidthKey: width,
+                AVVideoHeightKey: height,
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: max(6_000_000, width * height * 5),
+                    AVVideoExpectedSourceFrameRateKey: 30,
+                    AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main_AutoLevel as String,
+                ] as [String: Any],
+            ]
+            let h264: [String: Any] = [
                 AVVideoCodecKey: AVVideoCodecType.h264,
                 AVVideoWidthKey: width,
                 AVVideoHeightKey: height,
@@ -262,10 +299,12 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 ] as [String: Any],
             ]
             // A setting the writer refuses would crash the app, so check first.
-            guard w.canApply(outputSettings: settings, forMediaType: .video) else {
+            let useHEVC = w.canApply(outputSettings: hevc, forMediaType: .video)
+            let chosen: [String: Any] = useHEVC ? hevc : h264
+            guard useHEVC || w.canApply(outputSettings: h264, forMediaType: .video) else {
                 Diag.log("picture settings refused for \(width)x\(height)"); target = nil; return
             }
-            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: chosen)
             input.expectsMediaDataInRealTime = true
             guard w.canAdd(input) else { target = nil; return }
             w.add(input)
@@ -274,7 +313,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
             w.startSession(atSourceTime: time)
             writer = w; writerInput = input
             let mode = connection.activeVideoStabilizationMode.rawValue
-            Diag.log("picture start: \(width)x\(height), stabilisation active mode \(mode)")
+            let codec = useHEVC ? "HEVC" : "H.264"
+            Diag.log("picture start: \(width)x\(height) \(codec), stabilisation active mode \(mode)")
         }
         guard let writerInput, let adaptor, writer?.status == .writing else { return }
 
