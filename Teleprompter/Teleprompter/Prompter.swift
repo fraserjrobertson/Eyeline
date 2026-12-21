@@ -264,7 +264,7 @@ final class Prompter {
             while shown < min(c + Self.lead, words.count) && !words[shown - 1].endsSentence { shown += 1 }
         }
         canvas.setRead(listening ? shown : 0)
-        if scroll && shown > 0 { canvas.target = canvas.offset(forWord: shown - 1) }
+        if scroll && shown > 0 { canvas.follow(canvas.listenOffset(forWord: shown - 1)) }
     }
 
     private func heardWords(_ all: [String]) {

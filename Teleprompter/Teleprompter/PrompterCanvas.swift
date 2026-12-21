@@ -309,7 +309,35 @@ final class PrompterCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         return layout.lines[layout.line(forChar: c)].rect.minY
     }
 
-    func scrollToWord(_ i: Int) { target = nil; offset = offset(forWord: i) }
+    func scrollToWord(_ i: Int) { target = nil; pace = 0; offset = offset(forWord: i) }
+
+    /// Listen's scroll position for word `i`: it glides through each line as the words go by, rather
+    /// than stepping a whole line at a time. Half a line low at the start of a line, half high at the end.
+    func listenOffset(forWord i: Int) -> CGFloat {
+        guard let layout, let built, built.words.indices.contains(i) else { return 0 }
+        let r = built.words[i].range
+        let line = layout.lines[layout.line(forChar: r.location)]
+        let glyphs = layout.manager.glyphRange(forCharacterRange: r, actualCharacterRange: nil)
+        let x = layout.manager.boundingRect(forGlyphRange: glyphs, in: layout.container).maxX
+        let f = line.used.width > 0 ? max(0, min(1, (x - line.used.minX) / line.used.width)) : 0.5
+        return line.rect.minY + (f - 0.5) * line.rect.height
+    }
+
+    /// Listen moved on: follow it at your reading pace rather than jumping each time words come in.
+    func follow(_ y: CGFloat) {
+        let now = CACurrentMediaTime()
+        if target == nil { pace = 0 }
+        if let t = target, let at = followedAt, y > t {
+            let gap = now - at
+            if gap > 0.08 && gap < 3 && y - t < lineHeight * 3 {
+                pace = pace == 0 ? (y - t) / gap : pace * 0.75 + (y - t) / gap * 0.25
+            }
+        }
+        followedAt = now
+        target = y
+    }
+    private var pace: CGFloat = 0                    // Listen: points a second you're reading at
+    private var followedAt: CFTimeInterval?
 
     /// The first word on (or after) the reading line.
     func wordAtGuide() -> Int {
@@ -530,7 +558,16 @@ final class PrompterCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
                 if next >= maxOffset { offset = maxOffset; onReachedEnd?() } else { offset = next }
             } else if let t = target {
                 let goal = max(0, min(maxOffset, t))
-                if abs(goal - offset) > 0.5 { offset += (goal - offset) * min(1, dt * 5) } else { target = nil }
+                let err = goal - offset
+                if followedAt == nil || err > lineHeight * 4 || err < -lineHeight {
+                    // A jump (skipped ahead, went back, or not Listen): ease straight there
+                    if abs(err) > 0.5 { offset += err * min(1, dt * 5) } else { target = nil; followedAt = nil }
+                } else {
+                    // Keep moving at your pace, a little faster when behind, slowing when you stop
+                    if now - (followedAt ?? now) > 1.2 { pace *= CGFloat(exp(-dt * 2.5)) }
+                    let v = max(0, pace + err * 1.8)
+                    offset = min(goal + lineHeight * 0.35, offset + v * dt)
+                }
             }
         }
         if !isMap && !isDisplay { followMap() }
@@ -543,7 +580,7 @@ final class PrompterCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
             zoneMask.frame = scrollView.bounds
             CATransaction.commit()
         }
-        if touching { target = nil; onUserScroll?() }
+        if touching { target = nil; followedAt = nil; pace = 0; onUserScroll?() }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         render()
         CATransaction.commit()
