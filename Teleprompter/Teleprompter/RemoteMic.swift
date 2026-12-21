@@ -3,8 +3,9 @@ import MultipeerConnectivity
 import Observation
 import SwiftUI
 
-/// Your iPhone as the microphone for the app on a Mac (or iPad). The phone sends its sound over
-/// Wi-Fi or Bluetooth; the Mac uses it for Listen and for recordings, in place of its own mic.
+/// Your iPhone as the remote and microphone for the app on a Mac (or iPad). The phone sends its
+/// sound over Wi-Fi or Bluetooth, which the Mac can use for Listen and recordings in place of its
+/// own mic, and its buttons play, pause and record. The Mac sends back what it's doing.
 ///
 /// Each piece of sound carries the time the phone heard it. The Mac works out the difference between
 /// the two clocks from the quickest pieces to arrive, so recordings stay in step with the camera
@@ -14,7 +15,21 @@ enum RemoteMicLink {
     static let rate = 48_000.0
     static let wire = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: true)!
     static let local = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false)!
-    static let header = 12   // heard-at time (Float64) and a running number (UInt32)
+    static let header = 13   // kind (UInt8), heard-at time (Float64) and a running number (UInt32)
+    // The first byte of every message says what it is
+    static let sound: UInt8 = 0, command: UInt8 = 1, status: UInt8 = 2
+}
+
+/// What the Mac is doing, sent to the phone so its buttons show it.
+struct RemoteStatus: Codable, Equatable {
+    var playing = false
+    var recording = 0          // 0 off, 1 recording, 2 paused
+    var seconds = 0            // recording time
+    var wantsSound = true      // the Mac is using the phone's mic
+}
+
+extension RemoteMicLink {
+    static func message(_ kind: UInt8, _ body: Data) -> Data { var d = Data([kind]); d.append(body); return d }
     static func now() -> Double { AVAudioTime.seconds(forHostTime: mach_absolute_time()) }
 }
 
@@ -25,6 +40,7 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
     enum State: Equatable { case off, looking, connected(String), noMic }
     private(set) var state = State.off
     private(set) var level: Float = 0                 // 0–1, for the meter
+    private(set) var status = RemoteStatus()
 
     @ObservationIgnored private let me = MCPeerID(displayName: UIDevice.current.name)
     @ObservationIgnored private var session: MCSession?
@@ -66,7 +82,7 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
 
     /// Called on the mic's own thread for each piece of sound.
     private func send(_ buffer: AVAudioPCMBuffer, _ when: AVAudioTime) {
-        guard let session, !session.connectedPeers.isEmpty, buffer.frameLength > 0 else { return }
+        guard let session, !session.connectedPeers.isEmpty, buffer.frameLength > 0, status.wantsSound else { return }
         let wire = RemoteMicLink.wire
         if converter?.inputFormat != buffer.format { converter = AVAudioConverter(from: buffer.format, to: wire) }
         guard let converter else { return }
@@ -84,6 +100,7 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
                      : RemoteMicLink.now() - Double(buffer.frameLength) / buffer.format.sampleRate) - delay
         let n = Int(out.frameLength)
         var data = Data(capacity: RemoteMicLink.header + n * 2)
+        data.append(RemoteMicLink.sound)
         withUnsafeBytes(of: heard.bitPattern.littleEndian) { data.append(contentsOf: $0) }
         withUnsafeBytes(of: seq.littleEndian) { data.append(contentsOf: $0) }
         seq &+= 1
@@ -99,6 +116,13 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
             let l = min(1, Float(peak) / 20_000)
             DispatchQueue.main.async { self.level = l }
         }
+    }
+
+    /// Asks the Mac to play or pause ("play"), go back to the start ("restart"), record or pause
+    /// recording ("record"), or stop recording ("stop").
+    func command(_ name: String) {
+        guard let session, !session.connectedPeers.isEmpty else { return }
+        try? session.send(RemoteMicLink.message(RemoteMicLink.command, Data(name.utf8)), toPeers: session.connectedPeers, with: .reliable)
     }
 
     // Find the Mac and connect to it
@@ -122,7 +146,11 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
             }
         }
     }
-    func session(_ session: MCSession, didReceive data: Data, fromPeer peer: MCPeerID) {}
+    func session(_ session: MCSession, didReceive data: Data, fromPeer peer: MCPeerID) {
+        guard data.first == RemoteMicLink.status,
+              let s = try? JSONDecoder().decode(RemoteStatus.self, from: data.dropFirst()) else { return }
+        DispatchQueue.main.async { self.status = s; if !s.wantsSound { self.level = 0 } }
+    }
     func session(_ session: MCSession, didReceive stream: InputStream, withName name: String, fromPeer peer: MCPeerID) {}
     func session(_ session: MCSession, didStartReceivingResourceWithName name: String, fromPeer peer: MCPeerID, with progress: Progress) {}
     func session(_ session: MCSession, didFinishReceivingResourceWithName name: String, fromPeer peer: MCPeerID, at url: URL?, withError error: Error?) {}
@@ -137,6 +165,11 @@ final class RemoteMicReceiver: NSObject, MCSessionDelegate, MCNearbyServiceAdver
     private(set) var phone: String?                   // the phone sending sound, when one is
 
     @ObservationIgnored var onChange: ((String?) -> Void)?
+    @ObservationIgnored var onCommand: ((String) -> Void)?
+    /// Whether to use the phone's sound, or only its buttons.
+    @ObservationIgnored var useSound = true { didSet { if useSound != oldValue { applySound(); report() } } }
+    /// What this device is doing, for the phone's buttons.
+    @ObservationIgnored var status = RemoteStatus() { didSet { if status != oldValue { report() } } }
     @ObservationIgnored private let me = MCPeerID(displayName: UIDevice.current.name)
     @ObservationIgnored private var session: MCSession?
     @ObservationIgnored private var advertiser: MCNearbyServiceAdvertiser?
@@ -164,9 +197,19 @@ final class RemoteMicReceiver: NSObject, MCSessionDelegate, MCNearbyServiceAdver
         guard name != phone else { return }
         phone = name
         clock = .infinity
-        Microphone.shared.setRemote(name != nil)
+        applySound()
+        report()
         Diag.log(name.map { "phone mic connected: \($0)" } ?? "phone mic disconnected")
         onChange?(name)
+    }
+
+    private func applySound() { Microphone.shared.setRemote(phone != nil && useSound) }
+
+    private func report() {
+        guard let session, !session.connectedPeers.isEmpty else { return }
+        var s = status; s.wantsSound = useSound
+        guard let body = try? JSONEncoder().encode(s) else { return }
+        try? session.send(RemoteMicLink.message(RemoteMicLink.status, body), toPeers: session.connectedPeers, with: .reliable)
     }
 
     func advertiser(_ advertiser: MCNearbyServiceAdvertiser, didReceiveInvitationFromPeer peer: MCPeerID,
@@ -186,6 +229,12 @@ final class RemoteMicReceiver: NSObject, MCSessionDelegate, MCNearbyServiceAdver
 
     /// A piece of the phone's sound: on to Listen and recording, at the time the phone heard it.
     func session(_ session: MCSession, didReceive data: Data, fromPeer peer: MCPeerID) {
+        if data.first == RemoteMicLink.command {
+            let name = String(decoding: data.dropFirst(), as: UTF8.self)
+            DispatchQueue.main.async { self.onCommand?(name) }
+            return
+        }
+        guard data.first == RemoteMicLink.sound, useSound else { return }
         let arrived = RemoteMicLink.now()
         let n = (data.count - RemoteMicLink.header) / 2
         guard n > 0, let buffer = AVAudioPCMBuffer(pcmFormat: RemoteMicLink.local, frameCapacity: AVAudioFrameCount(n)),
@@ -196,7 +245,7 @@ final class RemoteMicReceiver: NSObject, MCSessionDelegate, MCNearbyServiceAdver
                 let s = Int16(littleEndian: raw.loadUnaligned(fromByteOffset: RemoteMicLink.header + i * 2, as: Int16.self))
                 out[i] = Float(s) / 32768
             }
-            return Double(bitPattern: UInt64(littleEndian: raw.loadUnaligned(as: UInt64.self)))
+            return Double(bitPattern: UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: 1, as: UInt64.self)))
         }
         // The quickest piece to arrive shows the clocks' difference best. Let it creep up slowly so
         // the two clocks drifting apart over a long session is followed too.
@@ -210,46 +259,85 @@ final class RemoteMicReceiver: NSObject, MCSessionDelegate, MCNearbyServiceAdver
     func session(_ session: MCSession, didFinishReceivingResourceWithName name: String, fromPeer peer: MCPeerID, at url: URL?, withError error: Error?) {}
 }
 
-// MARK: - The phone's screen while it's a mic
+// MARK: - The phone's screen: a remote, and the mic
 
 struct RemoteMicView: View {
     @State private var sender = RemoteMicSender()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(spacing: 20) {
-            Spacer()
-            ZStack {
-                Circle().fill(tint.opacity(0.15)).frame(width: 160, height: 160)
-                    .scaleEffect(1 + CGFloat(sender.level) * 0.35)
-                    .animation(.easeOut(duration: 0.12), value: sender.level)
-                Image(systemName: connected ? "mic.fill" : "mic").font(.system(size: 60, weight: .medium)).foregroundStyle(tint)
+        let s = sender.status
+        VStack(spacing: 18) {
+            HStack {
+                Button("Done") { sender.stop(); dismiss() }
+                Spacer()
+                if connected && s.wantsSound {
+                    Label("Mic", systemImage: "mic.fill").font(.subheadline.bold()).foregroundStyle(.green)
+                        .opacity(0.5 + Double(sender.level) * 0.5)
+                }
             }
-            Text(title).font(.title2.bold()).multilineTextAlignment(.center)
+            Spacer()
+            Text(title).font(.title3.bold()).multilineTextAlignment(.center)
             Text(detail).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Spacer()
-            Button { sender.stop(); dismiss() } label: { Text("Stop").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+            if connected {
+                if s.recording != 0 {
+                    Label(time(s.seconds), systemImage: "record.circle")
+                        .font(.title3.monospacedDigit().bold())
+                        .foregroundStyle(s.recording == 1 ? .red : .secondary)
+                }
+                // Play and pause: the big one, easy to find without looking
+                Button { press("play") } label: {
+                    Image(systemName: s.playing ? "pause.fill" : "play.fill")
+                        .font(.system(size: 64, weight: .semibold))
+                        .frame(maxWidth: .infinity).frame(height: 180)
+                }
+                .buttonStyle(.borderedProminent).tint(s.playing ? .orange : .accentColor)
+                .accessibilityLabel(s.playing ? "Pause" : "Play")
+                HStack(spacing: 12) {
+                    remoteButton("backward.end.fill", "Back to start") { press("restart") }
+                    remoteButton(s.recording == 1 ? "pause.circle" : "record.circle",
+                                 s.recording == 0 ? "Record" : s.recording == 1 ? "Pause recording" : "Resume recording",
+                                 tint: .red) { press("record") }
+                    if s.recording != 0 { remoteButton("stop.fill", "Stop recording") { press("stop") } }
+                }
+            }
         }
-        .padding(32)
+        .padding(24)
         .onAppear { sender.start() }
         .onDisappear { sender.stop() }
     }
 
+    private func press(_ command: String) {
+        sender.command(command)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    private func remoteButton(_ symbol: String, _ label: String, tint: Color = .primary, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 28, weight: .semibold))
+                .frame(maxWidth: .infinity).frame(height: 72)
+        }
+        .buttonStyle(.bordered).tint(tint)
+        .accessibilityLabel(label)
+    }
+
+    private func time(_ t: Int) -> String { "\(t / 60):" + String(format: "%02d", t % 60) }
     private var connected: Bool { if case .connected = sender.state { return true }; return false }
-    private var tint: Color { connected ? .green : .secondary }
     private var title: String {
         switch sender.state {
-        case .connected(let name): return "Microphone for \(name)"
+        case .connected(let name): return "Connected to \(name)"
         case .noMic: return "Microphone access is off"
         default: return "Looking for your Mac…"
         }
     }
     private var detail: String {
         switch sender.state {
-        case .connected: return "Your voice goes to the teleprompter on your Mac, for Listen and recordings. Keep this screen open."
+        case .connected: return sender.status.wantsSound
+            ? "Your voice goes to the Mac for Listen and recordings. Keep this screen open."
+            : "The Mac is using its own mic. Keep this screen open."
         case .noMic: return "Turn on Microphone for Teleprompter in Settings."
-        default: return "Open Teleprompter on your Mac and turn on Use iPhone as mic in Settings. Both need Wi-Fi or Bluetooth on."
+        default: return "Open Teleprompter on your Mac and turn on Connect iPhone in Settings. Both need Wi-Fi or Bluetooth on."
         }
     }
 }

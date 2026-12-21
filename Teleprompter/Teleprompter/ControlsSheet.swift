@@ -295,18 +295,19 @@ struct SettingsForm: View {
 
             if Prompter.canUsePhoneMic {
                 Section {
-                    Toggle("Use iPhone as mic", isOn: $p.settings.phoneMic)
+                    Toggle("Connect iPhone", isOn: $p.settings.phoneMic)
                     if p.settings.phoneMic {
                         LabeledContent("iPhone", value: RemoteMicReceiver.shared.phone ?? "Waiting…")
+                        Toggle("Use its mic", isOn: $p.settings.phoneSound)
                     }
-                } header: { Text("Microphone") } footer: {
-                    Text("Open Teleprompter on your iPhone and tap Use as Mac mic in its Settings. Your iPhone then hears you for Listen and recordings. Both need Wi-Fi or Bluetooth on.")
+                } header: { Text("iPhone remote") } footer: {
+                    Text("Open Teleprompter on your iPhone and tap Use as remote and mic in its Settings. Its buttons then play, pause and record here, and with Use its mic on it hears you for Listen and recordings. Both need Wi-Fi or Bluetooth on.")
                 }
             } else {
                 Section {
-                    Button("Use as Mac mic") { showMic = true }
-                } header: { Text("Microphone") } footer: {
-                    Text("Sends this iPhone’s mic to Teleprompter on your Mac or iPad, for Listen and recordings. Turn on Use iPhone as mic there first.")
+                    Button("Use as remote and mic") { showMic = true }
+                } header: { Text("Mac remote") } footer: {
+                    Text("Play, pause and record Teleprompter on your Mac or iPad from this iPhone, and use its mic there. Turn on Connect iPhone in the Mac’s Settings first.")
                 }
                 .fullScreenCover(isPresented: $showMic) { RemoteMicView() }
             }

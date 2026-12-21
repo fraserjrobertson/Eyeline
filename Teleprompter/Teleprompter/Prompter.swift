@@ -19,12 +19,12 @@ final class Prompter {
     }
 
     private(set) var running = false             // the prompter is showing (rather than the script editor)
-    private(set) var playing = false
-    private(set) var countdown: Int?
+    private(set) var playing = false { didSet { reportToRemote() } }
+    private(set) var countdown: Int? { didSet { reportToRemote() } }
     private(set) var micState = SpeechListener.State.off
     private(set) var heard = 0                     // goes up each time Listen hears something
-    private(set) var recording = Recording.off
-    private(set) var recSeconds = 0
+    private(set) var recording = Recording.off { didSet { reportToRemote() } }
+    private(set) var recSeconds = 0 { didSet { reportToRemote() } }
     private(set) var cameraOn = false
     private(set) var cameras: [(id: String, name: String)] = []
     private(set) var toastText: String?
@@ -75,7 +75,19 @@ final class Prompter {
         listener.onStruggling = { [weak self] in self?.toast("Listening keeps dropping. Still trying") }
         recorder.onToast = { [weak self] text in self?.toast(text) }
         RemoteMicReceiver.shared.onChange = { [weak self] phone in
-            self?.toast(phone.map { "Using \($0) as the mic" } ?? "iPhone mic disconnected. Using this device’s mic")
+            guard let self else { return }
+            self.toast(phone.map { self.settings.phoneSound ? "\($0) connected as remote and mic" : "\($0) connected as remote" }
+                       ?? "iPhone disconnected")
+        }
+        RemoteMicReceiver.shared.onCommand = { [weak self] name in
+            guard let self else { return }
+            switch name {
+            case "play": self.toggle()
+            case "restart": self.restart()
+            case "record": self.toggleRecording()
+            case "stop": if self.recording != .off { self.stopRecording() }
+            default: break
+            }
         }
         usePhoneMic()
         recorder.presenter = {
@@ -158,12 +170,21 @@ final class Prompter {
         if settings.orientation != old.orientation { applyOrientation() }
         if settings.cameraShown != old.cameraShown { CameraController.shared.setShown(settings.cameraShown) }
         if settings.externalMirror != old.externalMirror { buildDisplay() }
-        if settings.phoneMic != old.phoneMic { usePhoneMic() }
+        if settings.phoneMic != old.phoneMic || settings.phoneSound != old.phoneSound { usePhoneMic() }
+    }
+
+    /// Tells a connected iPhone remote what's happening, so its buttons match.
+    private func reportToRemote() {
+        guard Self.canUsePhoneMic else { return }
+        RemoteMicReceiver.shared.status = RemoteStatus(playing: playing || countdown != nil,
+                                                       recording: recording == .off ? 0 : recording == .recording ? 1 : 2,
+                                                       seconds: recSeconds)
     }
 
     /// Mac or iPad: take sound from an iPhone running the app as a mic, when that's turned on.
     static let canUsePhoneMic = UIDevice.current.userInterfaceIdiom != .phone
     private func usePhoneMic() {
+        RemoteMicReceiver.shared.useSound = settings.phoneSound
         RemoteMicReceiver.shared.set(on: settings.phoneMic && Self.canUsePhoneMic)
     }
 
