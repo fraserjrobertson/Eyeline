@@ -45,6 +45,7 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
     @ObservationIgnored private let me = MCPeerID(displayName: UIDevice.current.name)
     @ObservationIgnored private var session: MCSession?
     @ObservationIgnored private var browser: MCNearbyServiceBrowser?
+    @ObservationIgnored private var retry: DispatchWorkItem?
     @ObservationIgnored private var converter: AVAudioConverter?
     @ObservationIgnored private var seq: UInt32 = 0
     @ObservationIgnored private var delay = 0.0
@@ -55,10 +56,7 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
         let s = MCSession(peer: me, securityIdentity: nil, encryptionPreference: .required)
         s.delegate = self
         session = s
-        let b = MCNearbyServiceBrowser(peer: me, serviceType: RemoteMicLink.service)
-        b.delegate = self
-        b.startBrowsingForPeers()
-        browser = b
+        look()
         state = .looking
         AVAudioApplication.requestRecordPermission { ok in
             DispatchQueue.main.async {
@@ -72,10 +70,22 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
         }
     }
 
+    /// Starts a fresh search for the Mac. A browser that is stopped and started again at once
+    /// crashes inside MultipeerConnectivity, so each search gets a new one.
+    private func look() {
+        browser?.delegate = nil
+        browser?.stopBrowsingForPeers()
+        let b = MCNearbyServiceBrowser(peer: me, serviceType: RemoteMicLink.service)
+        b.delegate = self
+        b.startBrowsingForPeers()
+        browser = b
+    }
+
     func stop() {
         guard state != .off else { return }
         Microphone.shared.remove("remote")
-        browser?.stopBrowsingForPeers(); browser = nil
+        retry?.cancel(); retry = nil
+        browser?.delegate = nil; browser?.stopBrowsingForPeers(); browser = nil
         session?.disconnect(); session = nil
         state = .off; level = 0
     }
@@ -140,8 +150,14 @@ final class RemoteMicSender: NSObject, MCSessionDelegate, MCNearbyServiceBrowser
                 self.state = .connected(peer.displayName)
             case .notConnected where session.connectedPeers.isEmpty:
                 if case .connected = self.state { self.state = .looking }
-                // Look again, so the Mac is found when it comes back
-                self.browser?.stopBrowsingForPeers(); self.browser?.startBrowsingForPeers()
+                // Look again after a moment, so the Mac is found when it comes back
+                self.retry?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, self.state != .off, self.session?.connectedPeers.isEmpty == true else { return }
+                    self.look()
+                }
+                self.retry = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
             default: break
             }
         }
