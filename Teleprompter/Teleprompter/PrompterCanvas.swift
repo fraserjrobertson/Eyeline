@@ -127,11 +127,15 @@ final class PrompterCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     /// Where the front camera is, from where you're looking at the screen.
     enum CameraSide { case top, left, right }
     var cameraSide: CameraSide {
+        #if targetEnvironment(macCatalyst)
+        return .top   // a Mac's camera is always above the screen, however wide the window
+        #else
         guard bounds.width > bounds.height else { return .top }
         switch window?.windowScene?.interfaceOrientation {
         case .landscapeLeft: return .right
         default: return .left
         }
+        #endif
     }
     private var lineHeight: CGFloat { CGFloat(settings.size * settings.lineSpacing) }
     /// How many lines show by the camera in eye contact: the one you're on and four after it, each fainter.

@@ -75,19 +75,21 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     struct Denied: LocalizedError { var errorDescription: String? { "Camera access is turned off in Settings" } }
 
     private static func cameras() -> [AVCaptureDevice] {
-        AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera],
-            mediaType: .video, position: .unspecified).devices
+        var types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera]
+        #if targetEnvironment(macCatalyst)
+        types += [.external, .continuityCamera]   // webcams and an iPhone used as the Mac's camera
+        #endif
+        return AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified).devices
     }
 
     /// "user" = front, "environment" = back, anything else a particular camera's id.
     private static func device(for id: String) -> AVCaptureDevice? {
         let all = cameras()
         switch id {
-        case "user": return all.first { $0.position == .front }
+        case "user": return all.first { $0.position == .front } ?? all.first   // a Mac's camera may not say which way it faces
         case "environment": return all.first { $0.position == .back && $0.deviceType == .builtInWideAngleCamera }
                                  ?? all.first { $0.position == .back }
-        default: return all.first { $0.uniqueID == id } ?? all.first { $0.position == .front }
+        default: return all.first { $0.uniqueID == id } ?? all.first { $0.position == .front } ?? all.first
         }
     }
 

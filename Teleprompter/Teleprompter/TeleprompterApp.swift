@@ -11,7 +11,15 @@ struct TeleprompterApp: App {
                 // a second swipe still goes Home.
                 .defersSystemGestures(on: .bottom)
                 // Keep the screen awake while the app is open.
-                .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+                .onAppear {
+                    UIApplication.shared.isIdleTimerDisabled = true
+                    #if targetEnvironment(macCatalyst)
+                    // On a Mac, keep the window big enough for the script and its controls
+                    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+                        scene.sizeRestrictions?.minimumSize = CGSize(width: 420, height: 560)
+                    }
+                    #endif
+                }
                 .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         }
     }
