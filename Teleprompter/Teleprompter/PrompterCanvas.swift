@@ -134,13 +134,16 @@ final class PrompterCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         }
     }
     private var lineHeight: CGFloat { CGFloat(settings.size * settings.lineSpacing) }
+    /// How many lines show by the camera in eye contact: the one you're on and four after it, each fainter.
+    private let zoneLines: CGFloat = 5
+    private var zoneDepth: CGFloat { lineHeight * (zoneLines + 0.3) }
 
     var guideY: CGFloat {
         let h = scrollView.bounds.height
         if isMap { return 0 }
         // Eye contact: the line you're reading sits as close to the lens as the screen allows, just under
-        // the Dynamic Island, or level with the camera when the phone is on its side.
-        if eye { return cameraSide == .top ? 4 : max(8, h / 2 - lineHeight / 2) }
+        // the Dynamic Island; on its side, the zone is centred on the camera's height, with the reading line just above it.
+        if eye { return cameraSide == .top ? 4 : max(8, min(h / 2 - lineHeight * 1.5, h - zoneDepth - 8)) }
         switch settings.readingLine {
         case .top: return 16
         case .upper: return h * 0.22
@@ -264,7 +267,7 @@ final class PrompterCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         let r: CGRect
         switch cameraSide {
         case .top:
-            let y = scrollView.frame.minY + guideY + lineHeight * 2.3 + 6
+            let y = scrollView.frame.minY + guideY + zoneDepth + 6
             r = CGRect(x: 0, y: y, width: bounds.width, height: bounds.height - y)
         case .left:
             let x = insetX + width + 20
@@ -273,8 +276,8 @@ final class PrompterCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
             r = CGRect(x: safeAreaInsets.left, y: 0, width: insetX - 20 - safeAreaInsets.left, height: bounds.height)
         }
         if map.frame != r { map.frame = r }
-        // Only two lines show by the camera: below that the text fades out before the map starts
-        let zoneBottom = guideY + lineHeight * 2.3
+        // Only the zone's lines show by the camera: below that the text fades out before the map starts
+        let zoneBottom = guideY + zoneDepth
         zoneMask.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
         zoneMask.locations = [0, NSNumber(value: Double(max(0, zoneBottom - 12) / max(1, scrollView.bounds.height))),
                               NSNumber(value: Double(zoneBottom / max(1, scrollView.bounds.height)))]
@@ -466,20 +469,29 @@ final class PrompterCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
 
     // MARK: Eye contact
 
-    /// Only the line you're on (bright) and the next (faint) show by the camera; lines fade as they pass.
+    /// The line you're on is bright; the four after it step down in brightness; lines fade as they pass.
     private func zone() {
         guard let layout else { return }
         let lh = lineHeight
-        let first = layout.line(atOrBelow: offset - lh * 2), last = layout.line(atOrBelow: offset + lh * 3)
+        let n = zoneLines
+        let first = layout.line(atOrBelow: offset - lh * 2), last = layout.line(atOrBelow: offset + lh * (n + 1))
         var keep = Set<Int>()
         for i in first...last {
             let d = layout.lines[i].rect.minY - offset
             let a: CGFloat
             if d < 0 { a = max(0, 1 + d / (lh * 0.6)) }                      // read: fades as it leaves
             else if d < lh * 0.5 { a = 1 }                                     // the line you're on
-            else if d < lh * 1.0 { a = 1 - 0.55 * (d - lh * 0.5) / (lh * 0.5) }
-            else if d < lh * 1.5 { a = 0.45 }                                  // the next line
-            else { a = max(0, 0.45 * (1 - (d - lh * 1.5) / (lh * 0.5))) }      // the one after only fades in as it rises
+            else {
+                // Lines below step down smoothly: 0.72, 0.6, 0.48, 0.36, and the one past the zone fades in as it rises
+                let k = (d - lh * 0.5) / lh                                    // 0 at the line you're on, 1 at the next…
+                let step: (CGFloat) -> CGFloat = { j in j < 1 ? 1 : max(0, 0.84 - 0.12 * j) }
+                let j = floor(k), t = k - j
+                let lo: CGFloat = step(min(j, n - 1)), hi: CGFloat = step(min(j + 1, n - 1))
+                let a0 = lo + (hi - lo) * t
+                // A line only shows whole: one reaching past the zone fades out, rather than being cut by the edge
+                let over = layout.lines[i].rect.maxY - offset - (zoneDepth - lh * 0.15)
+                a = over > 0 ? a0 * max(0, 1 - over / (lh * 0.35)) : a0
+            }
             guard a > 0.01 else { continue }
             keep.insert(i)
             let l = layer(for: i), f = naturalFrame(i)
@@ -495,7 +507,7 @@ final class PrompterCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
     /// Keeps the map starting just after the lines shown by the camera (unless you're browsing it).
     private func followMap() {
         guard eye, let layout, let built, !layout.lines.isEmpty, CACurrentMediaTime() > map.browseUntil, !map.touching else { return }
-        let next = min(layout.lines.count - 1, layout.line(at: offset + 2) + 2)
+        let next = min(layout.lines.count - 1, layout.line(at: offset + 2) + Int(zoneLines))
         let c = layout.lines[next].chars.location
         let w = built.words.firstIndex { $0.range.location >= c } ?? built.words.count - 1
         if w != mapWord || map.target == nil && abs(map.offset - map.offset(forWord: w)) > 1 {

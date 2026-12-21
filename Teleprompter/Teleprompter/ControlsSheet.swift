@@ -226,7 +226,7 @@ struct SettingsForm: View {
                 }
                 .disabled(p.settings.eyeContact)
             } header: { Text("Reading") } footer: {
-                Text("Listen follows your voice, and Record starts the text moving. Eye contact keeps the line you’re reading just under the camera, with the rest of the script small and full width below it.")
+                Text("Listen follows your voice, and Record starts the text moving. Eye contact keeps the line you’re reading just under the camera with the next four below it, and the rest of the script small underneath.")
             }
 
             Section {
