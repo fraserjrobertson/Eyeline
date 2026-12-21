@@ -74,6 +74,10 @@ final class Prompter {
         }
         listener.onStruggling = { [weak self] in self?.toast("Listening keeps dropping. Still trying") }
         recorder.onToast = { [weak self] text in self?.toast(text) }
+        RemoteMicReceiver.shared.onChange = { [weak self] phone in
+            self?.toast(phone.map { "Using \($0) as the mic" } ?? "iPhone mic disconnected. Using this device’s mic")
+        }
+        usePhoneMic()
         recorder.presenter = {
             var top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController
             while let next = top?.presentedViewController { top = next }
@@ -148,11 +152,19 @@ final class Prompter {
         s.mirror = false; o.mirror = false; s.flip = false; o.flip = false
         s.orientation = .auto; o.orientation = .auto; s.cameraID = ""; o.cameraID = ""; s.cameraShown = true; o.cameraShown = true
         s.mode = .scroll; o.mode = .scroll; s.externalMirror = false; o.externalMirror = false
+        s.soundTiming = 0; o.soundTiming = 0; s.phoneMic = false; o.phoneMic = false
         if running && s != o { build(keepWord: canvas.wordAtGuide()) }
         if settings.speed != old.speed, playing, !listening { canvas.speed = CGFloat(settings.speed) * 12 }
         if settings.orientation != old.orientation { applyOrientation() }
         if settings.cameraShown != old.cameraShown { CameraController.shared.setShown(settings.cameraShown) }
         if settings.externalMirror != old.externalMirror { buildDisplay() }
+        if settings.phoneMic != old.phoneMic { usePhoneMic() }
+    }
+
+    /// Mac or iPad: take sound from an iPhone running the app as a mic, when that's turned on.
+    static let canUsePhoneMic = UIDevice.current.userInterfaceIdiom != .phone
+    private func usePhoneMic() {
+        RemoteMicReceiver.shared.set(on: settings.phoneMic && Self.canUsePhoneMic)
     }
 
     // MARK: Playing

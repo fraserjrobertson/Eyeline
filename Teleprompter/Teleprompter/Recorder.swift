@@ -92,7 +92,7 @@ final class Recorder {
                 guard self.videoURL != nil else { return }   // already stopped
                 let url = Self.workFolder.appendingPathComponent("\(base) sound.m4a")
                 let s = AVAudioSession.sharedInstance()
-                self.audioLock.lock(); self.audioTarget = url; self.audioPaused = false; self.micDelay = s.inputLatency; self.audioLock.unlock()
+                self.audioLock.lock(); self.audioTarget = url; self.audioPaused = false; self.micDelay = Microphone.shared.isRemote ? 0 : s.inputLatency; self.audioLock.unlock()
                 self.audioURL = url
                 do {
                     try Microphone.shared.add("record", timed: { buffer, when in self.write(buffer, at: when) })
@@ -122,7 +122,7 @@ final class Recorder {
                                          commonFormat: target.commonFormat, interleaved: target.isInterleaved)
             audioTarget = nil
             let route = AVAudioSession.sharedInstance()
-            micDelay = route.inputLatency   // the mic may have changed since Record was pressed
+            micDelay = Microphone.shared.isRemote ? 0 : route.inputLatency   // the mic may have changed since Record was pressed; a phone allows for its own
             Diag.log(audioFile == nil ? "couldn’t create sound file"
                      : String(format: "first sound: %@, mic delay %.0f ms", "\(buffer.format)", micDelay * 1000))
         }

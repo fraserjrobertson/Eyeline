@@ -15,6 +15,24 @@ final class Microphone {
     private var watchdog: Timer?
     private var lastSound = Date()   // when the mic last sent anything (guarded by lock)
     private var lastStart = Date.distantPast
+    private var remote = false       // sound comes from an iPhone (see RemoteMic) rather than this device's mic
+
+    /// Whether sound is coming from an iPhone rather than this device's own mic.
+    var isRemote: Bool { lock.lock(); defer { lock.unlock() }; return remote }
+
+    /// Switches between this device's mic and sound from an iPhone. Main thread.
+    func setRemote(_ on: Bool) {
+        lock.lock(); let was = remote; remote = on; lock.unlock()
+        guard on != was, wanted else { return }
+        if on { stopEngine() } else { try? start() }
+        NotificationCenter.default.post(name: Microphone.restarted, object: nil)   // a new format for Listen
+    }
+
+    /// Sound from an iPhone, passed on as if this device's mic had heard it.
+    func feed(_ buffer: AVAudioPCMBuffer, _ when: AVAudioTime) {
+        lock.lock(); lastSound = Date(); let handlers = remote ? Array(listeners.values) : []; lock.unlock()
+        handlers.forEach { $0(buffer, when) }
+    }
 
     /// Starts sending microphone sound to `handler` (on an audio thread), starting the mic if needed.
     func add(_ name: String, _ handler: @escaping (AVAudioPCMBuffer) -> Void) throws {
@@ -23,8 +41,8 @@ final class Microphone {
 
     /// The same, with the time each piece of sound was heard, for lining it up with the camera.
     func add(_ name: String, timed handler: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void) throws {
-        lock.lock(); listeners[name] = handler; lock.unlock()
-        if !engine.isRunning {
+        lock.lock(); listeners[name] = handler; let fromPhone = remote; lock.unlock()
+        if !fromPhone && !engine.isRunning {
             do { try start() }
             catch is NotReady { lock.lock(); lastSound = Date(); lock.unlock(); watch() }   // try again shortly
             catch { remove(name); throw error }
@@ -101,7 +119,7 @@ final class Microphone {
         }
         if watchdog == nil {
             watchdog = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                guard let self, self.wanted else { return }
+                guard let self, self.wanted, !self.isRemote else { return }
                 self.lock.lock(); let quiet = Date().timeIntervalSince(self.lastSound); self.lock.unlock()
                 if !self.engine.isRunning { self.recover("engine stopped") }
                 else if quiet > 2 { self.recover("no sound for \(Int(quiet)) s") }
@@ -110,7 +128,7 @@ final class Microphone {
     }
 
     private func recover(_ why: String, force: Bool = false) {
-        guard wanted else { return }
+        guard wanted, !isRemote else { return }
         // Give a fresh start a moment to settle before judging it.
         if !force, Date().timeIntervalSince(lastStart) < 1.5 { return }
         Diag.log("mic restart: \(why)")

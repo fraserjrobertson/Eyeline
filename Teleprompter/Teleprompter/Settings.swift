@@ -38,6 +38,7 @@ struct PrompterSettings: Codable, Equatable {
     var eyeContact = false
     var parts = ScriptParts.all
     var soundTiming = 0.0         // ms; fine-tunes recorded sound later (+) or earlier (−), on top of the built-in correction
+    var phoneMic = false          // Mac or iPad: take sound from an iPhone running the app as a mic
 
     init() {}
 
@@ -64,6 +65,7 @@ struct PrompterSettings: Codable, Equatable {
         eyeContact = try c.decodeIfPresent(Bool.self, forKey: .eyeContact) ?? d.eyeContact
         parts = (try? c.decodeIfPresent(ScriptParts.self, forKey: .parts)) ?? d.parts
         soundTiming = try c.decodeIfPresent(Double.self, forKey: .soundTiming) ?? d.soundTiming
+        phoneMic = try c.decodeIfPresent(Bool.self, forKey: .phoneMic) ?? d.phoneMic
     }
 
     static func load() -> PrompterSettings {

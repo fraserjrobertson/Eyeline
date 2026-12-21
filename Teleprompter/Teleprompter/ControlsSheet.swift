@@ -207,6 +207,7 @@ struct SlidersRow: View {
 
 struct SettingsForm: View {
     @Environment(Prompter.self) private var p
+    @State private var showMic = false
 
     var body: some View {
         @Bindable var p = p
@@ -290,6 +291,24 @@ struct SettingsForm: View {
                 }
             } header: { Text("Camera") } footer: {
                 Text("When hidden, the camera keeps recording behind the text. If your lips and voice don’t quite match in a recording, use Sound timing: if the sound comes after your lips move, make it earlier. Some mics delay sound in a way the phone can’t measure.")
+            }
+
+            if Prompter.canUsePhoneMic {
+                Section {
+                    Toggle("Use iPhone as mic", isOn: $p.settings.phoneMic)
+                    if p.settings.phoneMic {
+                        LabeledContent("iPhone", value: RemoteMicReceiver.shared.phone ?? "Waiting…")
+                    }
+                } header: { Text("Microphone") } footer: {
+                    Text("Open Teleprompter on your iPhone and tap Use as Mac mic in its Settings. Your iPhone then hears you for Listen and recordings. Both need Wi-Fi or Bluetooth on.")
+                }
+            } else {
+                Section {
+                    Button("Use as Mac mic") { showMic = true }
+                } header: { Text("Microphone") } footer: {
+                    Text("Sends this iPhone’s mic to Teleprompter on your Mac or iPad, for Listen and recordings. Turn on Use iPhone as mic there first.")
+                }
+                .fullScreenCover(isPresented: $showMic) { RemoteMicView() }
             }
 
             Section {
