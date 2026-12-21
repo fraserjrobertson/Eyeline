@@ -63,7 +63,6 @@ struct ControlsSheet: View {
         }
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 26, topTrailingRadius: 26))
         .shadow(color: .black.opacity(0.35), radius: 16, y: -2)
-        .simultaneousGesture(TapGesture().onEnded { p.scheduleHide() })
     }
 
     private var sheetDrag: some Gesture {
@@ -230,7 +229,7 @@ struct SettingsForm: View {
                 Text("Listen follows your voice, and Record starts the text moving. Eye contact keeps the line you’re reading just under the camera, with the rest of the script small and full width below it.")
             }
 
-            Section("Script") {
+            Section {
                 if !p.sections.isEmpty {
                     Menu {
                         ForEach(Array(p.sections.enumerated()), id: \.offset) { i, s in
@@ -241,19 +240,32 @@ struct SettingsForm: View {
                     }
                     .foregroundStyle(.primary)
                 }
+                if p.hasModes {
+                    Picker("Show", selection: $p.settings.parts) {
+                        Text("Everything").tag(ScriptParts.all)
+                        Text("On camera only").tag(ScriptParts.camera)
+                        Text("Voiceover only").tag(ScriptParts.voiceover)
+                    }
+                }
                 Toggle("Sort headings and directions", isOn: $p.settings.smart)
                 Toggle("Show directions and notes", isOn: $p.settings.showDirections)
                 Button("Edit Script") { p.edit() }
+            } header: { Text("Script") } footer: {
+                if p.hasModes { Text("This script marks which parts are to camera and which are voiceover, so you can record each in one go.") }
             }
 
             Section("Text") {
-                LabeledContent("Line spacing") {
-                    Slider(value: $p.settings.lineSpacing, in: 1.1...2.2, step: 0.1).frame(maxWidth: 170)
-                    Text(String(format: "%.1f", p.settings.lineSpacing)).monospacedDigit().frame(width: 34, alignment: .trailing)
+                HStack(spacing: 12) {
+                    Text("Line spacing")
+                    Slider(value: $p.settings.lineSpacing, in: 1.1...2.2, step: 0.1)
+                    Text(String(format: "%.1f", p.settings.lineSpacing)).monospacedDigit().foregroundStyle(.secondary)
+                        .frame(width: 36, alignment: .trailing)
                 }
-                LabeledContent("Width") {
-                    Slider(value: $p.settings.width, in: 40...100, step: 5).frame(maxWidth: 170)
-                    Text("\(Int(p.settings.width))%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                HStack(spacing: 12) {
+                    Text("Width")
+                    Slider(value: $p.settings.width, in: 40...100, step: 5)
+                    Text("\(Int(p.settings.width))%").monospacedDigit().foregroundStyle(.secondary)
+                        .frame(width: 48, alignment: .trailing)
                 }
                 Picker("Colour", selection: $p.settings.ink) {
                     ForEach(Ink.allCases, id: \.self) { Text($0.name).tag($0) }
@@ -289,6 +301,5 @@ struct SettingsForm: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .simultaneousGesture(TapGesture().onEnded { p.scheduleHide() })
     }
 }

@@ -34,7 +34,9 @@ enum ScriptImport {
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw Failure(errorDescription: "That PDF has no selectable text (it may be a scan).")
         }
-        // PDF text has a hard break at the end of every line: rejoin lines unless one ends a sentence.
+        // Rebuild paragraphs and headings from where the text sits on the page
+        if let script = PDFReader.script(from: doc), !script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return script }
+        // No layout to go on: PDF text has a hard break at the end of every line, so rejoin lines unless one ends a sentence.
         return raw.replacingOccurrences(of: "([^.!?:”\"\\n])\\n(?!\\n)", with: "$1 ", options: .regularExpression)
     }
 

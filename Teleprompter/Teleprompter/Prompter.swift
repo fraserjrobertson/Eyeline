@@ -30,6 +30,7 @@ final class Prompter {
     private(set) var toastText: String?
     private(set) var status = ""
     private(set) var sections: [ScriptSection] = []
+    private(set) var hasModes = false              // the script marks on-camera and voiceover parts
     private(set) var displayConnected = false
     var sheet = Sheet.compact
 
@@ -127,6 +128,7 @@ final class Prompter {
         let b = BuiltScript(script, settings: shown, centred: settings.eyeContact)
         built = b
         sections = b.sections
+        hasModes = b.hasModes
         canvas.load(b, settings: shown, keepWord: keepWord)
         if settings.eyeContact {
             // The map: the same script, small and plain, with labels kept readable

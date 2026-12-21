@@ -2,6 +2,8 @@ import UIKit
 
 enum MoveMode: String, Codable, CaseIterable { case scroll, listen }
 enum ReadingLine: String, Codable, CaseIterable { case top, upper, middle }
+/// Which parts of a script marked up for camera and voiceover to show.
+enum ScriptParts: String, Codable, CaseIterable { case all, camera, voiceover }
 enum ScreenOrientation: String, Codable, CaseIterable { case auto, portrait, landscape }
 enum Ink: String, Codable, CaseIterable {
     case white, yellow, green
@@ -34,6 +36,7 @@ struct PrompterSettings: Codable, Equatable {
     var showDirections = true
     var readingLine = ReadingLine.top
     var eyeContact = false
+    var parts = ScriptParts.all
 
     init() {}
 
@@ -58,6 +61,7 @@ struct PrompterSettings: Codable, Equatable {
         showDirections = try c.decodeIfPresent(Bool.self, forKey: .showDirections) ?? d.showDirections
         readingLine = (try? c.decodeIfPresent(ReadingLine.self, forKey: .readingLine)) ?? d.readingLine
         eyeContact = try c.decodeIfPresent(Bool.self, forKey: .eyeContact) ?? d.eyeContact
+        parts = (try? c.decodeIfPresent(ScriptParts.self, forKey: .parts)) ?? d.parts
     }
 
     static func load() -> PrompterSettings {

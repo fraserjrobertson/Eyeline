@@ -4,8 +4,10 @@ import UIKit
 
 /// What one line of a script is: words to say, a heading, a speaker, a direction, a note or a gap.
 struct LineKind {
-    enum Kind { case say, blank, head, dir, note, who }
+    enum Kind { case say, blank, head, dir, note, who, mode }
     var kind: Kind
+    var numbered = false                // a heading like "Video 3: …" or "Part two"
+    var camera = false                  // a mode line: on camera (true) or voiceover (false)
     var title: String?, body: String?, label: String?
     var name: String?, aside: String?   // a speaker on a line of their own
     var time: String?, who: String?     // a timing or speaker at the start of a line of words
@@ -43,7 +45,23 @@ enum ScriptSorter {
     static let noteLine = re("^(\(noteWords))\\s*[:–—-]\\s*(.*)$", true)
     static let transition = re("^(CUT TO|FADE (IN|OUT|TO BLACK)|DISSOLVE TO|SMASH CUT( TO)?|MATCH CUT( TO)?|BACK TO|INTERCUT|END|THE END)\\b[^a-z]*$")
     static let slug = re("^(INT|EXT|INT\\.?/EXT|I/E)[.\\s]")
-    static let numbered = re("^(scene|part|section|chapter|act|segment|module|lesson|step)\\s+([\\divxlc]+|one|two|three|four|five|six|seven|eight|nine|ten)\\b\\s*([:.–—-]\\s*.*)?$", true)
+    static let numbered = re("^(scene|part|section|chapter|act|segment|module|lesson|step|video|episode|clip|take|short|reel|film|story|topic|item)\\s+([\\divxlc]+|one|two|three|four|five|six|seven|eight|nine|ten)\\b\\s*([:.–—-]\\s*.*)?$", true)
+    /// How a part is filmed: to camera, or as a voiceover over other pictures ("FACE: open", "VOICEOVER", "VO").
+    static let modeLine = re("^(face|on[- ]?camera|to[- ]?camera|piece to camera|ptc|in[- ]vision|sync|voice[- ]?over|v\\.?o\\.?|narration|oov|out of vision|b-?roll)" +
+                             "\\s*(?:[:–—-]\\s*|\\()?\\s*(open|opening|close|closing|intro|outro|start|end|middle|cont(?:inued|'?d)?|\\d{1,2})?\\)?\\s*[:.]?$", true)
+    static let voiceMode = re("^(voice|v\\.?o|narration|oov|out of vision|b-?roll)", true)
+    /// Lines telling the presenter how to read the script, rather than words to read.
+    static let readingNote = re("\\b(read only|only read|do not read|don[’']?t read|not (to be )?read( aloud| out)?|(are|is)(n[’']?t| not) (to be )?read|" +
+                                "cues? (in|are in) (square |round )?brackets|in (square |round )?brackets (are|is)|what[’']?s on screen|on-screen cues?|presenter notes?)\\b", true)
+
+    static func mode(_ t: String) -> LineKind? {
+        guard let m = modeLine.groups(t), let w = m[1] else { return nil }
+        var k = LineKind(kind: .mode)
+        k.camera = !voiceMode.test(w)
+        k.label = k.camera ? "On camera" : (w.lowercased().contains("roll") ? "B-roll" : "Voiceover")
+        k.aside = m[2]
+        return k
+    }
     static let instruction = re("^(pause|beat|breathe|take a (breath|beat|pause)|smile|nod|applause|laugh(ter)?|look (at|into|to) (the )?(camera|lens|audience|screen)|turn to (the )?(camera|screen|audience)|next slide|change slide|advance slide|slow down|speed up|wait for .{1,30}|hold for .{1,20})[\\s.!…]*$", true)
     static let cueWords = re("^(pause|long pause|short pause|beat|breath|breathe|smile|smiles|laugh|laughs|laughing|chuckle|sigh|sighs|nod|nods|look up|look at camera|slow|slower|faster|slowly|emphasis|emphasise|emphasize|louder|softer|quietly|whisper|whispers|gesture|point|click|next slide|wait|applause|beat\\.|cont'?d|v\\.?o\\.?|o\\.?s\\.?|o\\.?c\\.?|off|aside|to camera|to audience|pointing.*|gestur.*|holding up.*|holds up.*|walks.*|turns.*)$", true)
     static let roles = re("^(host|co-?host|presenter|narrator|guest|interviewer|interviewee|moderator|panel(l)?ist|speaker\\s*\\d*|voice-?over|vo|q|a|question|answer|you|me|both|all|everyone)$", true)
@@ -85,11 +103,17 @@ enum ScriptSorter {
         }
         func isSpeaker(_ name: String) -> Bool { roles.test(name) || said[name.lowercased(), default: 0] >= 2 || (isCaps(name) && !mostlyCaps) }
 
-        return lines.map { line in
+        var kinds = lines.map { (line: String) -> LineKind in
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.isEmpty { return LineKind(kind: .blank) }
             let name = trailingParen.stringByReplacingMatches(in: t, range: NSRange(t.startIndex..., in: t), withTemplate: "")
-            if let md = mdHeading.groups(t), let title = md[1] { return LineKind(kind: .head, title: title.trimmingCharacters(in: .whitespaces)) }
+            let bare = mdHeading.groups(t)?[1]?.trimmingCharacters(in: .whitespaces) ?? t
+            if smart, let m = mode(re("\\*\\*").stringByReplacingMatches(in: bare, range: NSRange(bare.startIndex..., in: bare), withTemplate: "")) { return m }
+            if let md = mdHeading.groups(t), let title = md[1] {
+                var h = LineKind(kind: .head, title: title.trimmingCharacters(in: .whitespaces))
+                h.numbered = numbered.test(h.title ?? "")
+                return h
+            }
             if !smart {
                 if t.hasPrefix("["), t.hasSuffix("]"), !t.dropFirst().dropLast().contains("]") { return LineKind(kind: .dir, body: String(t.dropFirst().dropLast())) }
                 return LineKind(kind: .say)
@@ -102,11 +126,13 @@ enum ScriptSorter {
             if re("^\\[[^\\]]*\\]$|^\\([^)]*\\)$|^\\{[^}]*\\}$|^<[^>]*>$").test(t) {
                 return LineKind(kind: .dir, body: String(t.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces))
             }
+            if numbered.test(t) && words(t) <= 14 && !endsWith(t, ".!?") {
+                var h = LineKind(kind: .head, title: t); h.numbered = true; return h
+            }
             if let m = noteLine.groups(t) { return LineKind(kind: .note, body: m[2], label: m[1]) }
             if let m = dirLine.groups(t) { return LineKind(kind: .dir, body: m[3], label: (m[1] ?? "") + (m[2].map { " " + $0 } ?? "")) }
             if transition.test(t) || instruction.test(t) { return LineKind(kind: .dir, body: t) }
             if slug.test(t) && isCaps(t) { return LineKind(kind: .head, title: t) }
-            if numbered.test(t) && words(t) <= 10 && !endsWith(t, ".!?") { return LineKind(kind: .head, title: t) }
             if alone[name, default: 0] >= 2 || (alone[name] != nil && roles.test(name)) {
                 return LineKind(kind: .who, name: name, aside: trailingParen.groups(t)?[1])
             }
@@ -121,7 +147,38 @@ enum ScriptSorter {
             }
             return r
         }
+        guard smart else { return kinds }
+        // A script split into numbered pieces (Video 1, Video 2…) often opens with notes for the presenter:
+        // anything before the first piece is shown as a note rather than read.
+        let pieces = kinds.indices.filter { kinds[$0].kind == .head && kinds[$0].numbered }
+        // Only when the pieces start at number one, and the opening is short, so a script that simply carries on
+        // into "Part two" never loses its first part.
+        let firstIsOne = pieces.first.flatMap { kinds[$0].title }.flatMap { numbered.groups($0)?[2] }
+            .map { ["1", "one", "i", "01"].contains($0.lowercased()) } ?? false
+        let opening = pieces.first.map { f in (0..<f).filter { kinds[$0].kind == .say }.reduce(0) { $0 + words(lines[$1]) } } ?? 0
+        if pieces.count >= 2, firstIsOne, opening <= 200, let first = pieces.first {
+            for i in 0..<first where kinds[i].kind == .say || kinds[i].kind == .head {
+                let isTitle = kinds[i].kind == .head
+                kinds[i] = LineKind(kind: .note, body: isTitle ? kinds[i].title : lines[i].trimmingCharacters(in: .whitespaces),
+                                    label: isTitle ? "Title" : "About this script")
+            }
+        }
+        // Lines that say how to read the script ("cues in brackets are what's on screen; read only the plain lines")
+        for i in kinds.indices where kinds[i].kind == .say && kinds[i].who == nil && words(lines[i]) <= 80 && readingNote.test(lines[i]) {
+            kinds[i] = LineKind(kind: .note, body: lines[i].trimmingCharacters(in: .whitespaces), label: "Reading note")
+        }
+        // …and act on what they say: if the script says its bracketed cues are what's on screen, label them so
+        let notes = kinds.indices.filter { kinds[$0].kind == .note }.map { lines[$0] }.joined(separator: " ")
+        if re("bracket", true).test(notes) && re("on[- ]?screen|what[’']?s shown|visuals?|b-?roll|graphics?", true).test(notes) {
+            for i in kinds.indices where kinds[i].kind == .dir && kinds[i].label == nil && lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("[") {
+                kinds[i].label = "On screen"
+            }
+        }
+        return kinds
     }
+
+    /// True if the script marks which parts are to camera and which are voiceover.
+    static func hasModes(_ kinds: [LineKind]) -> Bool { kinds.contains { $0.kind == .mode } }
 }
 
 // MARK: - The script, ready to show
@@ -154,10 +211,13 @@ struct BuiltScript {
     let words: [ScriptWord]
     let sections: [ScriptSection]
     let summary: String
+    let hasModes: Bool       // marks which parts are on camera and which are voiceover
 
     static let directionBlue = UIColor(red: 0.42, green: 0.78, blue: 1, alpha: 1)
     static let noteYellow = UIColor(red: 1, green: 0.84, blue: 0.04, alpha: 1)
     static let sectionOrange = UIColor(red: 1, green: 0.62, blue: 0.23, alpha: 1)
+    static let cameraGreen = UIColor(red: 0.2, green: 0.84, blue: 0.4, alpha: 1)
+    static let voicePurple = UIColor(red: 0.78, green: 0.5, blue: 1, alpha: 1)
     static let speakerColours: [UIColor] = [
         UIColor(red: 1, green: 0.62, blue: 0.04, alpha: 1), UIColor(red: 0.39, green: 0.82, blue: 1, alpha: 1),
         UIColor(red: 0.75, green: 0.35, blue: 0.95, alpha: 1), UIColor(red: 0.19, green: 0.82, blue: 0.35, alpha: 1),
@@ -180,7 +240,7 @@ struct BuiltScript {
         func L(_ ratio: CGFloat) -> CGFloat { max(F * ratio, labelFloor) }
         let out = NSMutableAttributedString()
         var words: [ScriptWord] = [], sections: [ScriptSection] = []
-        var heads = 0, dirs = 0, notes = 0, speakers = Set<String>(), colours: [String: UIColor] = [:]
+        var heads = 0, dirs = 0, notes = 0, modes = 0, current: Bool? = nil, speakers = Set<String>(), colours: [String: UIColor] = [:]
         let lines = source.components(separatedBy: "\n")
         let kinds = ScriptSorter.sort(lines, smart: settings.smart)
         let align: NSTextAlignment = centred ? .center : .natural
@@ -285,7 +345,24 @@ struct BuiltScript {
         for (n, line) in lines.enumerated() {
             defer { off += (line as NSString).length + 1 }
             let k = kinds[n]
+            // Showing only the on-camera or only the voiceover parts: skip the rest (each section starts afresh)
+            if k.kind == .head { current = nil }
+            if k.kind == .mode { current = k.camera }
+            if settings.parts != .all, let c = current, c != (settings.parts == .camera) { continue }
+            // Headings, markers, cues and notes have their own spacing: a blank line next to them only adds a gap
+            if k.kind == .blank {
+                let near: (Int) -> Bool = { j in kinds.indices.contains(j) && [.head, .mode, .dir, .note, .who].contains(kinds[j].kind) }
+                if near(n - 1) || near(n + 1) { continue }
+            }
             switch k.kind {
+            case .mode:
+                modes += 1
+                let size = L(0.4), colour = k.camera ? Self.cameraGreen : Self.voicePurple
+                let style = para(size * 2.4, before: F * 0.3)
+                let text = (k.camera ? "● " : "") + (k.label ?? "") + (k.aside.map { " · " + $0 } ?? "")
+                tag(text.uppercased(), size: size, weight: .heavy, colour: colour, fill: colour.withAlphaComponent(0.2),
+                    style: style, own: true, baseline: 0)
+                endParagraph(style, own: true)
             case .blank:
                 endParagraph(para(F * lh * 0.6), own: true)
             case .head:
@@ -344,11 +421,12 @@ struct BuiltScript {
         }
 
         if out.length == 0 { append("Nothing to show yet.", [.font: Self.font(F), .foregroundColor: ink, .paragraphStyle: sayStyle]) }
-        text = out; self.words = words; self.sections = sections
+        text = out; self.words = words; self.sections = sections; hasModes = ScriptSorter.hasModes(kinds)
         var bits: [String] = []
         func count(_ n: Int, _ one: String, _ many: String) { if n > 0 { bits.append("\(n) \(n == 1 ? one : many)") } }
         count(heads, "heading", "headings"); count(speakers.count, "speaker", "speakers")
         count(dirs, "direction", "directions"); count(notes, "note", "notes")
+        if modes > 0 { bits.append("camera and voiceover parts") }
         summary = bits.isEmpty ? "" : "Found " + bits.joined(separator: ", ")
     }
 }
