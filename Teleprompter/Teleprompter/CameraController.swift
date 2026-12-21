@@ -18,6 +18,8 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var input: AVCaptureDeviceInput?
     private var rotation: AVCaptureDevice.RotationCoordinator?
     private var rotationWatch: [NSKeyValueObservation] = []
+    private var effectsWatch: Timer?
+    private var effectsSeen = CameraController.effectsWanted()
 
     // Recording state, only touched on frameQueue.
     private var writer: AVAssetWriter?
@@ -126,6 +128,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
                 let list = Self.cameras().map { ["id": $0.uniqueID, "label": $0.localizedName] }
                 DispatchQueue.main.async {
                     self.watchRotation(device)
+                    self.watchEffects()
                     self.previewView.isHidden = false
                     done(.success(["id": device.uniqueID, "facing": device.position == .front ? "user" : "environment",
                                    "cameras": list, "stabilisation": mode]))
@@ -134,20 +137,95 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
         }
     }
 
-    /// The sharpest picture this camera offers, up to 4K (3840x2160) in 16:9.
+    // MARK: Video effects
+
+    /// Portrait and Studio Light, as turned on in Control Center (the Video Effects panel).
+    struct Effects: Equatable { var portrait = false, studioLight = false }
+
+    static func effectsWanted() -> Effects {
+        Effects(portrait: AVCaptureDevice.isPortraitEffectEnabled, studioLight: AVCaptureDevice.isStudioLightEnabled)
+    }
+
+    /// Whether a camera size can show the effects that are turned on. They don't work at every size
+    /// (often not at 4K), so the sharpest size that can show them is picked instead.
+    private static func fits(_ f: AVCaptureDevice.Format, _ e: Effects) -> Bool {
+        (!e.portrait || f.isPortraitEffectSupported) && (!e.studioLight || f.isStudioLightSupported)
+    }
+
+    /// Opens Apple's Video Effects panel: Portrait, Studio Light, Center Stage and the rest.
+    static func showEffectsPanel() { AVCaptureDevice.showSystemUserInterface(.videoEffects) }
+
+    /// What the effects are doing on the camera now, for Settings.
+    func effectsSummary() -> String {
+        guard let device = input?.device else { return "Camera off" }
+        var on: [String] = [], blocked: [String] = []
+        func check(_ name: String, enabled: Bool, active: Bool) {
+            if active { on.append(name) } else if enabled { blocked.append(name) }
+        }
+        check("Portrait", enabled: AVCaptureDevice.isPortraitEffectEnabled, active: device.isPortraitEffectActive)
+        check("Studio Light", enabled: AVCaptureDevice.isStudioLightEnabled, active: device.isStudioLightActive)
+        check("Center Stage", enabled: AVCaptureDevice.isCenterStageEnabled, active: device.isCenterStageActive)
+        if #available(iOS 18, macCatalyst 18, *) {
+            check("Background", enabled: AVCaptureDevice.isBackgroundReplacementEnabled, active: device.isBackgroundReplacementActive)
+        }
+        if on.isEmpty && blocked.isEmpty { return "None" }
+        var text = on.joined(separator: ", ")
+        if !blocked.isEmpty { text += (text.isEmpty ? "" : "; ") + blocked.joined(separator: ", ") + " not available with this camera" }
+        return text
+    }
+
+    /// Effects can be switched in Control Center at any time. When they change, and nothing is being
+    /// recorded, pick the camera size again so they show (or so 4K comes back when they're off).
+    private func watchEffects() {
+        effectsWatch?.invalidate()
+        effectsSeen = Self.effectsWanted()
+        effectsWatch = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            let now = Self.effectsWanted()
+            guard now != self.effectsSeen else { return }
+            self.sessionQueue.async {
+                let busy = self.frameQueue.sync { self.writer != nil || self.target != nil }
+                guard !busy, let device = self.input?.device else { return }   // try again after the recording
+                DispatchQueue.main.async { self.effectsSeen = now }
+                self.session.beginConfiguration()
+                let locked = self.useSharpest(device)
+                let mode = self.stabilise(device)
+                self.session.commitConfiguration()
+                if locked { device.unlockForConfiguration() }
+                let size = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+                Diag.log("effects changed (portrait \(now.portrait), studio light \(now.studioLight)): camera now \(size.width)x\(size.height), stabilisation \(mode)")
+            }
+        }
+    }
+
+    // MARK: Camera size
+
+    /// The sharpest picture this camera offers, up to 4K (3840x2160) in 16:9, at a size that can show
+    /// any video effects that are on.
     /// Returns true if the camera was locked to keep a chosen format, to unlock once the session runs.
     private func useSharpest(_ device: AVCaptureDevice) -> Bool {
-        if session.canSetSessionPreset(.hd4K3840x2160) { session.sessionPreset = .hd4K3840x2160; return false }
+        let effects = Self.effectsWanted()
+        if session.canSetSessionPreset(.hd4K3840x2160) {
+            session.sessionPreset = .hd4K3840x2160
+            if Self.fits(device.activeFormat, effects) { return false }
+            if session.canSetSessionPreset(.hd1920x1080) {
+                session.sessionPreset = .hd1920x1080
+                if Self.fits(device.activeFormat, effects) { return false }
+            }
+            session.sessionPreset = .hd4K3840x2160   // no size shows them: keep the sharpest
+            return false
+        }
         #if targetEnvironment(macCatalyst)
         // A Mac's session offers few sizes, so pick from the camera's own list instead.
         let area = { (f: AVCaptureDevice.Format) -> Int32 in
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription); return d.width * d.height
         }
-        let best = device.formats.filter { f in
+        let usable = device.formats.filter { f in
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             return d.width <= 3840 && d.width * 9 == d.height * 16
                 && f.videoSupportedFrameRateRanges.contains { $0.maxFrameRate >= 29 }
-        }.max { area($0) < area($1) }
+        }
+        let best = (usable.filter { Self.fits($0, effects) }.max { area($0) < area($1) }) ?? usable.max { area($0) < area($1) }
         if let best, (try? device.lockForConfiguration()) != nil {
             device.activeFormat = best
             return true
@@ -197,6 +275,7 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func close() {
         previewView.isHidden = true
+        effectsWatch?.invalidate(); effectsWatch = nil
         rotationWatch = []; rotation = nil
         sessionQueue.async {
             if self.session.isRunning { self.session.stopRunning() }
