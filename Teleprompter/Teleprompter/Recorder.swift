@@ -9,8 +9,11 @@ import UIKit
 /// Stop the two are joined into one video.
 final class Recorder {
     var onToast: ((String) -> Void)?
-    /// Seconds to move the sound later (or earlier, if negative): some mics hold sound back in ways iOS can't see.
+    /// Seconds to move the sound later (or earlier, if negative): fine-tuning on top of the built-in correction.
     var soundShift: Double = 0
+    /// The phone's recording chain stamps frames a little earlier than the sound (tested by ear with
+    /// both the built-in mic and a USB one, with stabilisation on), so sound always goes this much later.
+    static let builtInShift = 0.025
     /// Something to show the share sheet from, if saving to Photos fails.
     var presenter: (() -> UIViewController?)?
 
@@ -74,7 +77,7 @@ final class Recorder {
             // How much later the sound started than the picture (negative if it started first)
             var lead = 0.0
             if let heard, let pictureStart { lead = heard - pictureStart }
-            lead += self.soundShift
+            lead += Self.builtInShift + self.soundShift
             Diag.log(String(format: "sound starts %.3f s after picture (adjustment %.0f ms), paused %.1f s", lead, self.soundShift * 1000, paused))
             self.combine(video: video, audio: audio, soundLate: lead) { self.save($0) }
         }
