@@ -28,6 +28,8 @@ final class Recorder {
     private var pausedFor: Double = 0       // total time paused since then
     private var pausedAt: Double?
     private var padded: AVAudioFramePosition = 0, trimmed: AVAudioFramePosition = 0
+    /// How long the mic takes to deliver sound (more for wireless mics); taken off each piece's time.
+    private var micDelay: Double = 0
 
     /// Every recording's sound is stored in this one format. The microphone's own format can change
     /// part-way through (for example when the camera starts while Listen already has the mic running),
@@ -83,7 +85,8 @@ final class Recorder {
                 guard granted else { return self.toast("Recording without sound (no microphone access)") }
                 guard self.videoURL != nil else { return }   // already stopped
                 let url = Self.workFolder.appendingPathComponent("\(base) sound.m4a")
-                self.audioLock.lock(); self.audioTarget = url; self.audioPaused = false; self.audioLock.unlock()
+                let s = AVAudioSession.sharedInstance()
+                self.audioLock.lock(); self.audioTarget = url; self.audioPaused = false; self.micDelay = s.inputLatency; self.audioLock.unlock()
                 self.audioURL = url
                 do {
                     try Microphone.shared.add("record", timed: { buffer, when in self.write(buffer, at: when) })
@@ -103,6 +106,7 @@ final class Recorder {
         // When this sound was heard. Without a time from the mic, it ended just now.
         let heard = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: when.hostTime)
             : Self.now() - Double(buffer.frameLength) / buffer.format.sampleRate
+        let heardAt = heard - micDelay
         let target = Self.soundFormat
         if audioFile == nil, let url = audioTarget {
             let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -111,13 +115,16 @@ final class Recorder {
             audioFile = try? AVAudioFile(forWriting: url, settings: settings,
                                          commonFormat: target.commonFormat, interleaved: target.isInterleaved)
             audioTarget = nil
-            Diag.log(audioFile == nil ? "couldn’t create sound file" : "first sound: \(buffer.format)")
+            let route = AVAudioSession.sharedInstance()
+            micDelay = route.inputLatency   // the mic may have changed since Record was pressed
+            Diag.log(audioFile == nil ? "couldn’t create sound file"
+                     : String(format: "first sound: %@, mic delay %.0f ms", "\(buffer.format)", micDelay * 1000))
         }
         guard let file = audioFile else { return }
-        if soundStart == nil { soundStart = heard }
+        if soundStart == nil { soundStart = heardAt }
         // Where this sound belongs in the file, by the clock, against where the file has got to
         let rate = Self.soundFormat.sampleRate
-        let due = AVAudioFramePosition(((heard - (soundStart ?? heard) - pausedFor) * rate).rounded())
+        let due = AVAudioFramePosition(((heardAt - (soundStart ?? heardAt) - pausedFor) * rate).rounded())
         var skip: AVAudioFramePosition = 0
         let behind = due - framesWritten
         if behind > AVAudioFramePosition(rate * 0.02) {

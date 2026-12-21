@@ -29,6 +29,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     private var resumeGap = false            // the next frame is the first after a pause
     private var frames = 0
     private var firstTime = CMTime.invalid   // first frame written (on the source clock)
+    // Stabilisation hands frames over about half a second after they're taken, so on Stop the writer
+    // waits for every frame taken before the Stop, then finishes.
+    private var stopAt = CMTime.invalid      // the Stop, on the source clock
+    private var finish: (() -> Void)?
 
     final class PreviewView: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
@@ -181,9 +185,11 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
 
     func startWriting(to url: URL) {
         frameQueue.async {
+            self.finish?()   // a take still waiting for its last frames finishes first
             self.writer = nil; self.writerInput = nil; self.adaptor = nil
             self.target = url; self.paused = false; self.offset = .zero
             self.lastTime = .invalid; self.resumeGap = false; self.frames = 0; self.firstTime = .invalid
+            self.stopAt = .invalid; self.finish = nil
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -198,8 +204,21 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     /// Finishes the file. Calls back on the main queue with whether a video was written, and when
     /// (in seconds on the phone's clock, the one the microphone's times use) its first frame was taken.
     func finishWriting(_ done: @escaping (Bool, Double?) -> Void) {
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
         frameQueue.async {
             self.target = nil
+            guard self.writer?.status == .writing else { return self.endWriting(done) }
+            // Keep taking frames until one from after the Stop arrives (or a second has passed)
+            self.stopAt = self.session.synchronizationClock.map { CMSyncConvertTime(now, from: CMClockGetHostTimeClock(), to: $0) } ?? now
+            var called = false
+            self.finish = { if !called { called = true; self.endWriting(done) } }
+            self.frameQueue.asyncAfter(deadline: .now() + 1.0) { self.finish?() }
+        }
+    }
+
+    private func endWriting(_ done: @escaping (Bool, Double?) -> Void) {
+        do {
+            self.finish = nil; self.stopAt = .invalid
             guard let writer = self.writer, writer.status == .writing else {
                 Diag.log("picture: no frames written")
                 self.writer = nil
@@ -221,8 +240,10 @@ final class CameraController: NSObject, AVCaptureVideoDataOutputSampleBufferDele
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard !paused, let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard let pixels = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        if stopAt.isValid, time > stopAt { finish?(); return }
+        guard !paused else { return }
 
         if writer == nil, let url = target {
             guard let w = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { target = nil; return }
