@@ -106,8 +106,12 @@
      eyes stay close to the lens and barely move side to side. Lines further down fade, so they don't pull your eyes down. */
   select:disabled { opacity: .4; }
   body.eye #text { max-width: min(var(--width), 62vw); text-align: center; padding-left: 0; padding-right: 0; }
-  body.eye #scroller { -webkit-mask-image: linear-gradient(#000 calc(var(--guide) + 24vh), rgba(0,0,0,.3) calc(var(--guide) + 50vh));
-    mask-image: linear-gradient(#000 calc(var(--guide) + 24vh), rgba(0,0,0,.3) calc(var(--guide) + 50vh)); }
+  /* ...and the script flows: big and centred under the lens at the top, small and full width from the
+     middle down, so you can see far ahead. Each line grows smoothly as it rises (placed by flow() below). */
+  body.eye #text .ln { width: fit-content; max-width: 100%; margin-left: auto; margin-right: auto;
+    transform-origin: 0 0; will-change: transform, opacity; }
+  body.eye #text .ln.br { height: calc(1em * var(--lh)); }
+  body.eye #scroller { -webkit-mask-image: linear-gradient(#000 88%, transparent); mask-image: linear-gradient(#000 88%, transparent); }
   #guide { position: absolute; left: 0; right: 0; top: calc(env(safe-area-inset-top) + var(--guide)); height: 0; z-index: 2;
     border-top: 2px solid rgba(255, 80, 80, .55); pointer-events: none; }
   #count { position: absolute; inset: 0; z-index: 3; display: none; align-items: center; justify-content: center;
@@ -283,7 +287,7 @@
         <label class="row"><span>Reading line</span><select id="guidePos">
           <option value="top">Top</option><option value="upper">Upper third</option><option value="middle">Middle</option>
         </select></label>
-      </div><p class="foot">Listen follows your voice. Record starts the text moving. Eye contact keeps the words in a narrow column just under the camera, so you look almost straight into it.</p></section>
+      </div><p class="foot">Listen follows your voice. Record starts the text moving. Eye contact keeps the line you’re reading just under the camera, so you look almost straight into it, while the rest of the script runs small and full width below, so you can see well ahead.</p></section>
 
       <section class="group"><h3>Script</h3><div class="cells">
         <label class="row" id="jumpRow" hidden><span>Jump to</span><select id="jump" aria-label="Jump to section"></select></label>
@@ -328,6 +332,7 @@ const speed = $('speed'), size = $('size'), video = $('cam'), root = document.do
 
 let running = false, playing = false, last = 0, pos = 0, writing = false, touching = false;
 let target = null, words = [], norms = [], offsets = [], sections = [], cursor = 0, counting = null;
+let flowUnits = null, flowRAF = 0, flowKey = '', regroupTimer;
 let voiceOn = false, rec = null, stream = null, wakeLock = null, hideTimer, toastTimer;
 let sheet = 'compact', drag = null, dragged = false;   // the controls sheet
 let resume = null;   // where to pick up after "Edit text": { off, len }
@@ -485,6 +490,7 @@ function render(src) {
     off += line.length + 1;
   });
   buildJumpMenu();
+  flowUnits = null;
 }
 // Re-draw after a setting changes, staying on the same words
 function rerender() {
@@ -551,13 +557,13 @@ function jumpToSection(i) {
   const s = sections[i];
   if (!s) return;
   const w = offsets.findIndex(o => o >= s.off);
-  scrollToY(s.el.offsetTop - guideY() + s.el.offsetHeight * .4, w < 0 ? words.length : w);
+  scrollToY(topOf(s.el) - guideY() + s.el.offsetHeight * .4, w < 0 ? words.length : w);
   toast(s.title);
 }
 function scrollToWord(i) {
   if (!words.length) return;
   i = Math.max(0, Math.min(words.length - 1, i));
-  scrollToY(words[i].offsetTop - guideY(), i);
+  scrollToY(topOf(words[i]) - guideY(), i);
 }
 function scrollToY(y, wordIndex) {
   pos = Math.max(0, Math.min(maxScroll(), y));
@@ -567,7 +573,7 @@ function scrollToY(y, wordIndex) {
 }
 const wordAtGuide = () => {
   const y = scroller.scrollTop + guideY();
-  const i = words.findIndex(w => w.offsetTop >= y - 5);
+  const i = words.findIndex(w => topOf(w) >= y - 5);
   return i < 0 ? words.length - 1 : i;
 };
 
@@ -742,6 +748,153 @@ function start() {
   resume = null;
   running = true; last = performance.now(); requestAnimationFrame(loop);
   requestAnimationFrame(() => setSheet('compact'));
+  flowLoop();
+}
+
+// ---------- Eye contact: the flowing script ----------
+// The text is laid out as normal (big, in a narrow column) so scrolling and Listen work exactly as
+// usual. Each line is then drawn somewhere else: lines near the top stay where they are, full size
+// under the camera, and from there down they shrink and pack side by side into full-width rows,
+// so the lower half shows lots of script in small type. As a line rises it grows smoothly, and when
+// a row can no longer hold it, it glides up to its new place rather than jumping.
+const eyeOn = () => document.body.classList.contains('eye');
+
+// Wrap each displayed line in its own block (div.ln), so it can be moved and scaled on its own.
+function groupLines() {
+  const items = [];
+  for (const n of [...text.childNodes]) {
+    if (n.nodeType === 3) {
+      n.data.split('\n').forEach((part, k) => {
+        if (k) items.push({ brk: true });
+        if (part) items.push({ node: document.createTextNode(part), top: null });
+      });
+    } else if (getComputedStyle(n).display === 'block') items.push({ node: n, block: true });
+    else items.push({ node: n, top: n.getBoundingClientRect().top });
+  }
+  const units = [];
+  let cur = null, curTop = null;
+  const flush = () => { if (cur) units.push(cur); cur = null; curTop = null; };
+  for (const it of items) {
+    if (it.brk) { if (cur) flush(); else units.push({ br: true }); continue; }   // a newline with nothing before it is a blank line
+    if (it.block) { flush(); units.push({ block: it.node }); continue; }
+    if (it.top == null) { if (cur) cur.push(it.node); continue; }               // spaces belong to the line they follow
+    if (cur && Math.abs(it.top - curTop) > 4) flush();                          // wrapped onto a new line
+    if (!cur) { cur = []; curTop = it.top; }
+    cur.push(it.node);
+  }
+  flush();
+  text.textContent = '';
+  for (const u of units) {
+    let el;
+    if (u.block) { el = u.block; el.classList.add('ln', 'own'); }
+    else { el = document.createElement('div'); el.className = u.br ? 'ln br own' : 'ln'; if (!u.br) el.append(...u); }
+    text.appendChild(el);
+  }
+}
+
+function buildFlow() {
+  const i = wordAtGuide();
+  if (!text.firstElementChild?.classList.contains('ln')) groupLines();
+  const U = flowUnits = [...text.children].map((el, i) => ({
+    el, i, top: el.offsetTop, left: el.offsetLeft, w: el.offsetWidth, h: el.offsetHeight,
+    own: el.classList.contains('own'),   // headings, directions, notes and gaps keep a row of their own
+    hidden: false, key: ''
+  }));
+  U.forEach((u, k) => { const next = U[k + 1]; u.pitch = next ? Math.max(u.h, next.top - u.top) : u.h; });
+  const fs = U.fs = parseFloat(getComputedStyle(text).fontSize);
+  // The small size: still easy to glance at, about 16px
+  U.m = Math.min(.7, Math.max(.26, 16 / fs));
+  U.gap = fs * .04;   // each line already ends in its space
+  // Lower down, lines sit side by side in full-width rows. The rows are worked out once, at the small
+  // size, so they never reshuffle as the script moves; each simply unfolds into stacked lines as it rises.
+  const room = scroller.clientWidth - 28;
+  U.rows = [];
+  let row = null, width = 0;
+  for (const u of U) {
+    const add = (row?.length ? U.gap : 0) + u.w;
+    if (!row || u.own || row[0].own || (width + add) * U.m > room) { row = [u]; width = u.w; U.rows.push(row); }
+    else { row.push(u); width += add; }
+    u.row = U.rows.length - 1;
+  }
+  flowKey = '';
+  if (words.length && i > 0) scrollToWord(i);   // stay on the same words (at the very start, keep any heading in view)
+}
+
+// Called after the text size, line spacing, width or screen size changes.
+function reflow() {
+  if (!flowUnits) return;
+  for (const u of flowUnits) u.el.style.transform = '';
+  flowUnits = null;
+  // Settle the new wrapping once the change has finished (e.g. at the end of a pinch)
+  clearTimeout(regroupTimer);
+  regroupTimer = setTimeout(() => { if (eyeOn()) rerender(); }, 350);
+}
+
+function flow() {
+  if (!flowUnits) { if (!text.offsetHeight) return; buildFlow(); }
+  const U = flowUnits, H = scroller.clientHeight, W = scroller.clientWidth, m = U.m, gap = U.gap;
+  const readY = scroller.scrollTop + guideY();
+  const key = readY + ':' + H + ':' + W;
+  if (key === flowKey) return;
+  flowKey = key;
+
+  // How far a line is into the small, full-width part of the screen: 0 in the top fifth, easing to 1 by
+  // the middle. It sets both the size and how far a row has unfolded, so the two always move together.
+  const lower = d => { const t = Math.min(1, Math.max(0, (d - .2 * H) / (.32 * H))); return t * t * (3 - 2 * t); };
+
+  const place = (u, dx, dy, s) => {
+    if (u.hidden) { u.hidden = false; u.el.style.visibility = ''; }
+    const k = s === 1 && Math.abs(dx) < .5 && Math.abs(dy) < .5 ? '' : `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${s.toFixed(4)})`;
+    if (k === u.key) return;
+    u.key = k;
+    u.el.style.transform = k;
+    u.el.style.opacity = (.6 + .4 * (s - m) / (1 - m || 1)).toFixed(3);
+  };
+  const hide = u => { if (!u.hidden) { u.hidden = true; u.el.style.visibility = 'hidden'; } };
+
+  // The line being read: the last one starting at or above the reading line
+  let lo = 0, hi = U.length - 1, r = 0;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (U[mid].top <= readY + 2) { r = mid; lo = mid + 1; } else hi = mid - 1; }
+
+  // Lines already read stay where they are and scroll away above
+  for (let j = r - 1; j >= 0 && j >= r - 300; j--) U[j].top > readY - H ? place(U[j], 0, 0, 1) : hide(U[j]);
+
+  // From the reading line down, row by row
+  let y = U[r].top, ri = U[r].row, first = true;
+  while (ri < U.rows.length && y < readY + H) {
+    const row = first ? U.rows[ri].filter(u => u.i >= r) : U.rows[ri];
+    first = false;
+    const e = lower(y - readY), s = 1 - (1 - m) * e, open = 1 - e;
+    // Unfolding from side by side (small) to stacked (big) happens in two steps, so lines never run
+    // into each other: first each line steps down below the one before, then they slide to the centre.
+    const ease = t => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
+    const down = ease(open / .55), across = ease((open - .45) / .55);
+    const total = row.reduce((t, u, k) => t + u.w * s + (k ? gap * s : 0), 0);
+    // While a row is still growing it can be wider than the screen: draw its lines closer together
+    // (they're already stepping down, so they don't collide) so the last one still ends on screen.
+    const lastW = row[row.length - 1].w * s, room = W - 28;
+    const fit = total > room ? Math.max(0, (room - lastW) / (total - lastW)) : 1;
+    let px = total > room ? 14 : (W - total) / 2, sy = y, rowH = 0, stackH = 0;
+    for (const u of row) {
+      const sx = (W - u.w * s) / 2;
+      place(u, px + (sx - px) * across - u.left, y + (sy - y) * down - u.top, s);
+      px += (u.w + gap) * s * fit; sy += u.pitch * s;
+      rowH = Math.max(rowH, u.pitch * s); stackH += u.pitch * s;
+    }
+    y += rowH + (stackH - rowH) * down;
+    ri++;
+  }
+  for (let j = ri; j < U.rows.length && j < ri + 300; j++) U.rows[j].forEach(hide);
+}
+
+function flowLoop() {
+  cancelAnimationFrame(flowRAF);
+  const step = () => {
+    if (!running) { flowRAF = 0; return; }
+    if (eyeOn()) flow();
+    flowRAF = requestAnimationFrame(step);
+  };
+  flowRAF = requestAnimationFrame(step);
 }
 
 function edit() {
@@ -763,6 +916,13 @@ function edit() {
 
 // ---------- Scrolling ----------
 const maxScroll = () => scroller.scrollHeight - scroller.clientHeight;
+// A word's place in the script, measured from the top of the text. (Moving lines about in eye contact
+// mode makes the browser measure words from their own line instead, so add the line's place back on.)
+function topOf(el) {
+  let t = el.offsetTop, p = el.offsetParent;
+  while (p && p !== scroller && p !== document.body) { t += p.offsetTop; p = p.offsetParent; }
+  return t;
+}
 const guideY = () => $('guide').offsetTop - scroller.offsetTop;   // the reading line, measured inside the text area
 
 function loop(now) {
@@ -835,6 +995,7 @@ function setSpeed(v) {
 function setSize(v) {
   size.value = Math.max(20, Math.min(140, Math.round(v)));
   text.style.fontSize = size.value + 'px'; $('sizeVal').textContent = size.value;
+  reflow();
   S.size = +size.value; save();
   if (voiceOn && cursor) setCursor(cursor);
 }
@@ -855,7 +1016,7 @@ function updateTime() {
   const el = $('time');
   if (voiceOn) { el.textContent = (words.length - cursor) + ' words left'; return; }
   const pxPerSec = speed.value * 12;
-  const span = words[words.length - 1].offsetTop - words[0].offsetTop + parseFloat(getComputedStyle(text).lineHeight);
+  const span = topOf(words[words.length - 1]) - topOf(words[0]) + parseFloat(getComputedStyle(text).lineHeight);
   const wpm = Math.round(words.length / span * pxPerSec * 60);
   const left = Math.max(0, Math.round((maxScroll() - pos) / pxPerSec));
   el.textContent = `≈${wpm} wpm · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left`;
@@ -866,7 +1027,7 @@ setInterval(updateTime, 500);
 function setCursor(c, scroll = true) {
   for (let j = 0; j < words.length; j++) words[j].classList.toggle('read', voiceOn && j < c);
   cursor = c;
-  if (scroll && c > 0) target = Math.max(0, Math.min(maxScroll(), words[c - 1].offsetTop - guideY()));
+  if (scroll && c > 0) target = Math.max(0, Math.min(maxScroll(), topOf(words[c - 1]) - guideY()));
 }
 
 function onSpeech(e) {
@@ -960,7 +1121,7 @@ function sentenceStart(i) { while (i > 0 && !endsSentence(words[i - 1])) i--; re
 function sectionAtGuide() {
   const y = scroller.scrollTop + guideY() + 5;
   let i = -1;
-  sections.forEach((s, n) => { if (s.el.offsetTop <= y) i = n; });
+  sections.forEach((s, n) => { if (topOf(s.el) <= y) i = n; });
   return i;
 }
 function runCommand(cmd) {
@@ -1193,8 +1354,8 @@ document.addEventListener('visibilitychange', () => {
 // ---------- Controls ----------
 speed.oninput = () => setSpeed(+speed.value);
 size.oninput = () => setSize(+size.value);
-$('lh').oninput = e => { S.lh = +e.target.value; save(); applySettings(); };
-$('width').oninput = e => { S.width = +e.target.value; save(); applySettings(); };
+$('lh').oninput = e => { S.lh = +e.target.value; save(); applySettings(); reflow(); };
+$('width').oninput = e => { S.width = +e.target.value; save(); applySettings(); reflow(); };
 $('ink').onchange = e => { S.ink = e.target.value; save(); applySettings(); };
 $('countdown').onchange = e => { S.countdown = +e.target.value; save(); };
 $('orient').onchange = e => { S.orient = e.target.value; save(); applyOrientation(S.orient); };
@@ -1210,7 +1371,8 @@ $('guidePos').onchange = e => {
 $('eye').onchange = e => {
   const i = running ? wordAtGuide() : -1;
   S.eye = e.target.checked; save(); applySettings();
-  if (i >= 0) scrollToWord(i);   // stay on the same words
+  rerender();   // regroups the lines (or puts them back), staying on the same words
+  if (i >= 0 && !running) scrollToWord(i);
   toast(S.eye ? 'Eye contact on: keep your eyes on the top line' : 'Eye contact off');
 };
 $('smart').onchange = e => { S.smart = e.target.checked; save(); rerender(); toast(S.smart ? summary() || 'Nothing to sort in this script' : 'Showing the script as written'); };
@@ -1302,7 +1464,7 @@ window.__displayConnected = on => {
 function sendDisplay(m) { if (displayOn && displayOut) displayOut.postMessage(JSON.stringify(m)); }
 function wordIndexAt(y) {   // first word at or below y (words run top to bottom)
   let lo = 0, hi = words.length - 1;
-  while (lo < hi) { const mid = (lo + hi) >> 1; if (words[mid].offsetTop < y - 5) lo = mid + 1; else hi = mid; }
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (topOf(words[mid]) < y - 5) lo = mid + 1; else hi = mid; }
   return lo;
 }
 function syncDisplay() {
@@ -1314,7 +1476,7 @@ function syncDisplay() {
   }
   if (!words.length) return;
   const gy = scroller.scrollTop + guideY(), i = wordIndexAt(gy);
-  const m = { type: 'pos', i, f: +((gy - words[i].offsetTop) / (size.value * S.lh)).toFixed(3),
+  const m = { type: 'pos', i, f: +((gy - topOf(words[i])) / (size.value * S.lh)).toFixed(3),
     cursor: voiceOn ? cursor : -1, count: $('count').classList.contains('show') ? $('count').textContent : '' };
   const key = JSON.stringify(m);
   if (key !== lastPos) { lastPos = key; displayOut.postMessage(key); }
@@ -1337,7 +1499,7 @@ if (DISPLAY) {
       cursor = -2;
     } else if (m.type === 'pos' && words.length) {
       const w = words[Math.min(m.i, words.length - 1)];
-      scroller.scrollTop = w.offsetTop + m.f * dSize * dLh - guideY();
+      scroller.scrollTop = topOf(w) + m.f * dSize * dLh - guideY();
       if (m.cursor !== cursor) { voiceOn = m.cursor >= 0; setCursor(Math.max(0, m.cursor), false); }
       $('count').textContent = m.count; $('count').classList.toggle('show', !!m.count);
     }
@@ -1410,7 +1572,7 @@ addEventListener('pointercancel', endDrag);
 bar.addEventListener('click', e => { if (dragged) { e.stopPropagation(); e.preventDefault(); } }, true);
 $('grab').onclick = () => setSheet(sheet === 'peek' ? 'compact' : sheet === 'compact' ? 'full' : 'compact');
 $('grab').onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('grab').click(); } };
-addEventListener('resize', () => requestAnimationFrame(() => setSheet(sheet)));
+addEventListener('resize', () => { requestAnimationFrame(() => setSheet(sheet)); reflow(); });
 document.addEventListener('mousemove', showBar);
 
 function toast(msg) {
