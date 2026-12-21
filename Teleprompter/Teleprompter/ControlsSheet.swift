@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 /// The three heights of the controls: just the handle and status, the main controls, or every setting.
@@ -291,6 +292,17 @@ struct SettingsForm: View {
                 }
             } header: { Text("Camera") } footer: {
                 Text("When hidden, the camera keeps recording behind the text. If your lips and voice don’t quite match in a recording, use Sound timing: if the sound comes after your lips move, make it earlier. Some mics delay sound in a way the phone can’t measure.")
+            }
+
+            Section {
+                Toggle("Voice clean-up", isOn: $p.settings.voiceCleanUp)
+                if p.settings.voiceCleanUp {
+                    Button("Mic mode…") { AVCaptureDevice.showSystemUserInterface(.microphoneModes) }
+                }
+            } header: { Text("Sound") } footer: {
+                Text(p.settings.voiceCleanUp
+                     ? "Takes out echo, background noise and hum, as in FaceTime. Mic mode lets you choose Voice Isolation, which keeps only your voice, or Wide Spectrum, which keeps the room too. Check Sound timing after turning this on."
+                     : "Voice clean-up takes out echo, background noise and hum, as in FaceTime. Leave it off for the mic’s natural sound.")
             }
 
             if Prompter.canUsePhoneMic {

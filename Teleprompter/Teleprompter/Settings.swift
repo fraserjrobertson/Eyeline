@@ -40,6 +40,7 @@ struct PrompterSettings: Codable, Equatable {
     var soundTiming = 0.0         // ms; fine-tunes recorded sound later (+) or earlier (−), on top of the built-in correction
     var phoneMic = false          // Mac or iPad: connect an iPhone running the app, as a remote (and mic)
     var phoneSound = true         // …and use its mic
+    var voiceCleanUp = false      // Apple's voice processing: less echo, background noise and hum
 
     init() {}
 
@@ -68,6 +69,7 @@ struct PrompterSettings: Codable, Equatable {
         soundTiming = try c.decodeIfPresent(Double.self, forKey: .soundTiming) ?? d.soundTiming
         phoneMic = try c.decodeIfPresent(Bool.self, forKey: .phoneMic) ?? d.phoneMic
         phoneSound = try c.decodeIfPresent(Bool.self, forKey: .phoneSound) ?? d.phoneSound
+        voiceCleanUp = try c.decodeIfPresent(Bool.self, forKey: .voiceCleanUp) ?? d.voiceCleanUp
     }
 
     static func load() -> PrompterSettings {

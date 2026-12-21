@@ -90,6 +90,7 @@ final class Prompter {
             }
         }
         usePhoneMic()
+        Microphone.shared.setVoiceCleanUp(settings.voiceCleanUp)
         recorder.presenter = {
             var top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController
             while let next = top?.presentedViewController { top = next }
@@ -182,12 +183,14 @@ final class Prompter {
         s.orientation = .auto; o.orientation = .auto; s.cameraID = ""; o.cameraID = ""; s.cameraShown = true; o.cameraShown = true
         s.mode = .scroll; o.mode = .scroll; s.externalMirror = false; o.externalMirror = false
         s.soundTiming = 0; o.soundTiming = 0; s.phoneMic = false; o.phoneMic = false
+        s.voiceCleanUp = false; o.voiceCleanUp = false
         if running && s != o { build(keepWord: canvas.wordAtGuide()) }
         if settings.speed != old.speed, playing, !listening { canvas.speed = CGFloat(settings.speed) * 12 }
         if settings.orientation != old.orientation { applyOrientation() }
         if settings.cameraShown != old.cameraShown { CameraController.shared.setShown(settings.cameraShown) }
         if settings.externalMirror != old.externalMirror { buildDisplay() }
         if settings.phoneMic != old.phoneMic || settings.phoneSound != old.phoneSound { usePhoneMic() }
+        if settings.voiceCleanUp != old.voiceCleanUp { Microphone.shared.setVoiceCleanUp(settings.voiceCleanUp) }
     }
 
     /// Tells a connected iPhone remote what's happening, so its buttons match.

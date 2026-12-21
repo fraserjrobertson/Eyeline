@@ -16,6 +16,7 @@ final class Microphone {
     private var lastSound = Date()   // when the mic last sent anything (guarded by lock)
     private var lastStart = Date.distantPast
     private var remote = false       // sound comes from an iPhone (see RemoteMic) rather than this device's mic
+    private var cleanUp = false      // Apple's voice processing, as FaceTime uses
 
     /// Whether sound is coming from an iPhone rather than this device's own mic.
     var isRemote: Bool { lock.lock(); defer { lock.unlock() }; return remote }
@@ -27,6 +28,17 @@ final class Microphone {
         if on { stopEngine() } else { try? start() }
         NotificationCenter.default.post(name: Microphone.restarted, object: nil)   // a new format for Listen
     }
+
+    /// Turns Apple's voice processing on or off: it takes out echo, background noise and hum, and lets
+    /// you pick a mic mode (Voice Isolation, Wide Spectrum) in Control Center. Main thread.
+    func setVoiceCleanUp(_ on: Bool) {
+        guard on != cleanUp else { return }
+        cleanUp = on
+        if engine.isRunning, !isRemote { recover("voice clean-up \(on ? "on" : "off")", force: true) }
+    }
+
+    /// Whether voice processing is on in the running mic.
+    var voiceCleanUpActive: Bool { engine.inputNode.isVoiceProcessingEnabled }
 
     /// Sound from an iPhone, passed on as if this device's mic had heard it.
     func feed(_ buffer: AVAudioPCMBuffer, _ when: AVAudioTime) {
@@ -72,11 +84,16 @@ final class Microphone {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         engine = AVAudioEngine()
+        if cleanUp {
+            do { try engine.inputNode.setVoiceProcessingEnabled(true) }
+            catch { Diag.log("voice clean-up unavailable: \(error)") }
+        }
         try installTap()
         engine.prepare()
         try engine.start()
         lock.lock(); lastSound = Date(); lock.unlock()
-        Diag.log("mic started: \(Int(engine.inputNode.outputFormat(forBus: 0).sampleRate)) Hz, \(session.currentRoute.inputs.first?.portName ?? "no input")")
+        let f = engine.inputNode.outputFormat(forBus: 0)
+        Diag.log("mic started: \(Int(f.sampleRate)) Hz, \(f.channelCount) ch, \(session.currentRoute.inputs.first?.portName ?? "no input"), voice clean-up \(engine.inputNode.isVoiceProcessingEnabled ? "on" : "off")")
         watch()
     }
 
@@ -90,10 +107,20 @@ final class Microphone {
         // watchdog to try again a moment later.
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { Diag.log("mic not ready (no format)"); throw NotReady() }
+        // Voice processing can hand over several channels (on a Mac, one per built-in mic). The voice
+        // is in the first, so pass that on alone: recordings and Listen expect one or two channels.
+        let mono = format.channelCount > 2 ? AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: format.sampleRate, channels: 1, interleaved: false) : nil
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, when in
             guard let self else { return }
             self.lock.lock(); self.lastSound = Date(); let handlers = Array(self.listeners.values); self.lock.unlock()
-            handlers.forEach { $0(buffer, when) }
+            var out = buffer
+            if let mono, let first = buffer.floatChannelData?[0],
+               let one = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buffer.frameLength), let dest = one.floatChannelData?[0] {
+                dest.update(from: first, count: Int(buffer.frameLength))
+                one.frameLength = buffer.frameLength
+                out = one
+            }
+            handlers.forEach { $0(out, when) }
         }
     }
 
