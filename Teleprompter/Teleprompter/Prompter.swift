@@ -137,12 +137,29 @@ final class Prompter {
         }
     }
 
+    /// The script's names, terms and long words, to help the recogniser expect them.
+    private static func hints(_ b: BuiltScript) -> [String] {
+        let text = b.text.string as NSString
+        var seen = Set<String>(), out: [String] = []
+        for (i, w) in b.words.enumerated() {
+            let word = text.substring(with: w.range).trimmingCharacters(in: .punctuationCharacters)
+            let first = i == 0 || b.words[i - 1].endsSentence
+            let named = !first && word.first?.isUppercase == true
+            let special = word.contains(where: { $0.isNumber }) || word.dropFirst().contains(where: { $0.isUppercase })
+            guard named || special || word.count >= 9, seen.insert(word.lowercased()).inserted else { continue }
+            out.append(word)
+            if out.count == 100 { break }
+        }
+        return out
+    }
+
     private func build(keepWord: Int?) {
         // Eye contact uses a narrow column by the camera, so the text is a little smaller to fit a few words a line
         var shown = settings
         if settings.eyeContact { shown.size = settings.size * 0.7 }
         let b = BuiltScript(script, settings: shown, centred: settings.eyeContact)
         built = b
+        listener.hints = Self.hints(b)
         sections = b.sections
         hasModes = b.hasModes
         canvas.load(b, settings: shown, keepWord: keepWord)
