@@ -1,8 +1,10 @@
-# Teleprompter
+# Eyeline
 
-A teleprompter for iPhone, iPad and Mac that you can read from while you record. The script sits over the camera picture and moves as you speak or at a set speed. It records video with sound straight to Photos.
+A better teleprompter. The script sits over the camera picture, follows your voice, and keeps the line you're reading right under the lens, so you look at the viewer instead of off to one side. Records straight to Photos. Runs on iPhone, iPad and Mac, and an iPhone can act as remote and mic for the Mac.
 
-It was built in conversation with Claude Code. Each change came from trying the last build, saying what felt wrong and asking for the next thing. The commit history keeps that order, and the tags mark each version.
+Built because the teleprompter apps I tried either scrolled at their own pace or had me staring away from the camera. Not a developer: it was built with AI (Claude Code), one annoyance at a time. Try a build, say what felt wrong, ask for the fix. The commit history keeps that order, and the tags mark each version.
+
+(It started life as "Teleprompter", which is why the Xcode project still has that name.)
 
 ## What it does
 
@@ -28,7 +30,7 @@ It was built in conversation with Claude Code. Each change came from trying the 
 - **iPhone buttons:** Camera Control, volume down or an AirPods press starts and stops recording; volume up plays and pauses the text.
 - **External displays:** mirroring, and flip for glass teleprompter rigs.
 
-## How it was built
+## How it got here
 
 | Version | What changed |
 |---|---|
@@ -68,7 +70,7 @@ All the Swift files are in `Teleprompter/Teleprompter/`.
   - `Settings.swift`: saved settings.
   - `Diag.swift`: a diagnostic log, written to a file and to the system log.
 
-## Building
+## Running it
 
 1. Open `Teleprompter/Teleprompter.xcodeproj` in Xcode.
 2. Choose your iPhone or **My Mac** and press Run. You need your own development team set under Signing.
@@ -77,3 +79,5 @@ Requirements:
 - iOS 17 or later.
 - Voice clean-up and video effects need recent iOS and macOS.
 - Recording with the iPhone's buttons needs iOS 17.2. AirPods camera control isn't offered in the EU.
+
+Broken? Better idea? Let me know.
